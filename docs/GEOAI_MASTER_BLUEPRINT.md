@@ -155,6 +155,26 @@ CREATE INDEX idx_geo_facility_category ON geo_facility (category);
 
 ---
 
+## 四（补充）、Vue 3 全栈渐进式扩充路线（从 1 个 `App.vue` 长成企业级前端）
+
+你现在的 `D:\工程\geoai-cesium-web` 故意只写了 **1 个 `App.vue`**（零路由、零 Pinia、零组件库），就是为了让你**“从一个最薄的底子，按真实业务痛点每周只长出 1 个新概念”**，绝不被上来就 50 个文件的脚手架吓懵：
+
+| 周次 | 业务驱动痛点（为什么这周必须学它？） | 引入的 Vue 3 核心概念 | `geoai-cesium-web` 实际扩充动作 |
+| :--- | :--- | :--- | :--- |
+| **W1** | 先让页面能动起来、数据变页面自动变 | SFC 三段式（`<script setup>` / `<template>` / `<style scoped>`）、`ref()`、`v-model`、`v-for`、`v-if`、`@click`、`onMounted / onBeforeUnmount` | 精读现有的 `App.vue`，理解为何 `Cesium.Viewer` 不进 `ref()`；自己动手加一个“飞往郑州”快捷按钮 |
+| **W2** | `App.vue` 超过 250 行太乱了，聊天和地图搅在一起 | **组件拆分**：`defineProps`（父传子）、`defineEmits`（子传父）、`computed()`（计算属性） | 把 `App.vue` 拆成 3 个组件：`StatusHeader.vue`、`ChatPanel.vue`、`MapView.vue`（点地球后 `emit('pick-coord')` 回传经纬度） |
+| **W3** | 多个组件都要操作地图/聊天，逻辑复制太丑 | **组合式函数（`composables/`）**、`watch()` + `nextTick()`（DOM 更新后自动滚到底部） | 抽离 `composables/useCesiumMap.ts` 和 `composables/useGeoChat.ts`；用 `watch + nextTick` 实现消息自动滚底 |
+| **W4** | 要做 RAG 文档上传、列表管理和引用溯源抽屉 | **插槽（`slot`）**、`FormData` 文件上传、条件抽屉/弹窗、按需引入 UI 组件（如 Element Plus） | 封装通用 `BaseDrawer.vue`（用 `slot` 传内容），实现 PDF/MD 上传与“点击回答引用高亮原文” |
+| **W5** | 聊天框、图层开关、右下角统计 3 个平级组件都要共享状态，`props/emit` 传三层太痛苦 | **Pinia 全局状态管理**（`defineStore`、`state / getters / actions`） | 引入 Pinia，仿照 `blade-gis` 建 2 个领域 Store：`stores/useMapStore.ts`（图层/过滤/选中要素）和 `stores/useChatStore.ts` |
+| **W6** | 指挥台、RAG 知识库、模型/MCP 监控塞在一个页面装不下了 | **Vue Router 多页面路由**（`RouterView`、`RouterLink`、路由表）+ `.env` 环境变量 | 拆成 3 个标准页面：`pages/MapWorkbench.vue`（`/map`）、`pages/KnowledgeBase.vue`（`/kb`）、`pages/ModelSettings.vue`（`/settings`） |
+| **W7** | 要正式打包上线，不再依赖 `pnpm dev` | `pnpm build` 产物原理 + **Nginx 托管 `dist/` 与 `try_files`（解决 History 路由刷新 404）** | 把前端打包交给 Docker Nginx 托管，Nginx 统一反向代理 `/api` 到 Spring Boot 8080，完成真全栈部署闭环 |
+
+> [!TIP]
+> **学完这 7 周，你就真正通关了企业级 Vue 3 全栈**：  
+> 以后打开公司任何几万行的 Vue 3 大项目，你一眼就能认出里面的 **`pages/`（路由页）→ `components/`（拆分的组件）→ `composables/`（复用逻辑）→ `stores/`（Pinia 全局状态）→ `api/`（接口层）→ `types/`（契约层）**，再也不会“除了让 AI 改，自己完全看不懂”。
+
+---
+
 ## 五、下一次新对话 / 额度刷新后直接复制的“开干口令”
 
 为了让你以后新开对话不用重新解释背景、不浪费 Token，直接按进度复制下面任意一句给我即可：
