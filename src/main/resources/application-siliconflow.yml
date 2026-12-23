@@ -1,0 +1,14 @@
+# 硅基流动（SiliconFlow）模型配置
+# 【Spring AI 经典避坑点】
+# Python OpenAI SDK 通常填 https://api.siliconflow.cn/v1
+# 但 Spring AI OpenAI Starter 会自动在 base-url 后面拼接 /v1/chat/completions
+# 所以这里必须填 https://api.siliconflow.cn（不带 /v1），否则会拼出 /v1/v1/chat/completions 报 404！
+spring:
+  ai:
+    openai:
+      api-key: ${SILICONFLOW_API_KEY:your-siliconflow-key}
+      base-url: https://api.siliconflow.cn
+      chat:
+        options:
+          model: ${SILICONFLOW_MODEL:deepseek-ai/DeepSeek-V3}
+          temperature: 0.7
