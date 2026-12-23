@@ -1,0 +1,17 @@
+# 智谱 GLM 模型配置（glm-4-flash 便宜/免费，非常适合高频联调测试）
+# 环境变量示例：$env:GLM_API_KEY="你的智谱key"  $env:AI_PROFILE="glm"
+#
+# 【核心避坑点】
+# Spring AI OpenAI Starter 默认会把路径拼成 {base-url}/v1/chat/completions
+# 但智谱的 base-url 已经是 /api/paas/v4，必须把 completions-path 显式改成 /chat/completions
+# 否则会拼出 /api/paas/v4/v1/chat/completions 导致 404！
+spring:
+  ai:
+    openai:
+      api-key: ${GLM_API_KEY:your-glm-api-key}
+      base-url: https://open.bigmodel.cn/api/paas/v4
+      chat:
+        completions-path: /chat/completions
+        options:
+          model: ${GLM_MODEL:glm-4-flash}
+          temperature: 0.7

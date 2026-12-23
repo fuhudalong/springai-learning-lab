@@ -1,0 +1,16 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: springai-learning-lab
+  profiles:
+    # 一键切换模型供应商，不需要改任何 Java 代码！
+    # 可选值：deepseek（默认） | glm | ollama
+    # 启动时通过环境变量 AI_PROFILE=glm 或 IDEA 的 Active profiles 切换
+    active: ${AI_PROFILE:deepseek}
+
+# 开启 SimpleLoggerAdvisor 的 DEBUG 日志，学习期观察发给大模型的完整 messages 历史非常直观
+logging:
+  level:
+    org.springframework.ai.chat.client.advisor: DEBUG

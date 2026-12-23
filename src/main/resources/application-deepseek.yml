@@ -1,0 +1,11 @@
+# DeepSeek 模型配置（默认主力）
+# 环境变量示例：$env:DEEPSEEK_API_KEY="sk-xxx"
+spring:
+  ai:
+    openai:
+      api-key: ${DEEPSEEK_API_KEY:${OPENAI_API_KEY:sk-your-deepseek-key}}
+      base-url: https://api.deepseek.com
+      chat:
+        options:
+          model: ${DEEPSEEK_MODEL:deepseek-chat}
+          temperature: 0.7
