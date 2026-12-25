@@ -3,9 +3,6 @@ package com.learning.ai.controller;
 import com.learning.ai.agent.GeoAgentEngine;
 import com.learning.ai.model.AgentEvent;
 import com.learning.ai.model.ChatRequest;
-import com.learning.ai.model.GeoAgentResponse;
-import com.learning.ai.model.MapAction;
-import com.learning.ai.service.GeoAiService;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,34 +20,14 @@ import java.io.IOException;
 @RequestMapping("/api/geo")
 public class GeoAiController {
 
-    private final GeoAiService geoAiService;
     private final GeoAgentEngine geoAgentEngine;
 
-    public GeoAiController(GeoAiService geoAiService, GeoAgentEngine geoAgentEngine) {
-        this.geoAiService = geoAiService;
+    public GeoAiController(GeoAgentEngine geoAgentEngine) {
         this.geoAgentEngine = geoAgentEngine;
     }
 
     /**
-     * W1 单指令接口（保留对比）：
-     * { "sessionId": "map-1", "message": "飞到杭州西湖，标一个青色点，拉近到3000米" }
-     */
-    @PostMapping("/command")
-    public MapAction command(@Valid @RequestBody ChatRequest request) {
-        return geoAiService.parseCommand(request.effectiveSessionId(), request.message());
-    }
-
-    /**
-     * W2 多工具 Agent 接口（同步返回最终总结 + 全部动作队列）：
-     * { "sessionId": "geo-agent-1", "message": "标出北京故宫和上海东方明珠，连一条青色线，算一下直线距离，拉远看清整条线" }
-     */
-    @PostMapping("/agent")
-    public GeoAgentResponse agent(@Valid @RequestBody ChatRequest request) {
-        return geoAiService.runAgent(request.effectiveSessionId(), request.message());
-    }
-
-    /**
-     * W2 进阶：显式 Agent 循环流式接口（SSE 实时推送每一步思考、工具调用、工具结果与即时地图动作）。
+     * 显式 Agent 循环流式接口（SSE 实时推送每一步思考、工具调用、工具结果与即时地图动作）。
      * 使用 Java 21 虚拟线程异步驱动 GeoAgentEngine，避免阻塞 Servlet 请求线程。
      */
     @PostMapping(value = "/agent/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

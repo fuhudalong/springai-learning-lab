@@ -10,7 +10,6 @@ import java.util.Map;
  * - ADD_GEOJSON: 渲染标准 RFC 7946 GeoJSON 矢量图形（点/线/面）
  * - CLEAR_MARKERS: 清空地图上所有标注点与 GeoJSON 图层
  * - RESET_VIEW: 回到中国上空默认视角
- * - CHAT: 普通问答，不动地图
  * （后续军标/态势标绘单独预留 ADD_PLOT，不与标准 GeoJSON 混淆）
  */
 public record MapAction(
@@ -20,7 +19,6 @@ public record MapAction(
         Double height,
         String label,
         String color,
-        String reply,
         Map<String, Object> geojson
 ) {
 }

@@ -45,7 +45,7 @@ public class GeoAgentTools {
         String safeLabel = (label == null || label.isBlank()) ? null : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "red" : color.trim();
 
-        actions.add(new MapAction("FLY_TO", lng, lat, safeHeight, safeLabel, safeColor, null, null));
+        actions.add(new MapAction("FLY_TO", lng, lat, safeHeight, safeLabel, safeColor, null));
         return "已记录飞行指令：" + (safeLabel != null ? safeLabel : "") + "(" + lng + ", " + lat + ")，高度 " + safeHeight + " 米。";
     }
 
@@ -63,7 +63,7 @@ public class GeoAgentTools {
         String safeLabel = (label == null || label.isBlank()) ? "标注点" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "yellow" : color.trim();
 
-        actions.add(new MapAction("ADD_MARKER", lng, lat, null, safeLabel, safeColor, null, null));
+        actions.add(new MapAction("ADD_MARKER", lng, lat, null, safeLabel, safeColor, null));
         return "已记录标注点指令：" + safeLabel + "(" + lng + ", " + lat + ")，颜色 " + safeColor + "。";
     }
 
@@ -105,7 +105,7 @@ public class GeoAgentTools {
         feature.put("geometry", geometry);
         feature.put("properties", properties);
 
-        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, null, feature));
+        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, feature));
         return "已记录画线指令（GeoJSON LineString）：" + safeLabel
                 + "，从 (" + startLng + ", " + startLat + ") 到 (" + endLng + ", " + endLat + ")。";
     }
@@ -139,13 +139,13 @@ public class GeoAgentTools {
 
     @Tool(description = "清空地图上所有已绘制的标注点和 GeoJSON 图形")
     public String clearMarkers() {
-        actions.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null));
+        actions.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null));
         return "已记录清空标注指令。";
     }
 
     @Tool(description = "将地图相机复位到默认中国全图视角")
     public String resetView() {
-        actions.add(new MapAction("RESET_VIEW", null, null, null, null, null, null, null));
+        actions.add(new MapAction("RESET_VIEW", null, null, null, null, null, null));
         return "已记录复位视角指令。";
     }
 
