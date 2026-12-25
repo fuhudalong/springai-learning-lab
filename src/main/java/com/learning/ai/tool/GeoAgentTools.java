@@ -45,7 +45,7 @@ public class GeoAgentTools {
         String safeLabel = (label == null || label.isBlank()) ? null : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "red" : color.trim();
 
-        actions.add(new MapAction("FLY_TO", lng, lat, safeHeight, safeLabel, safeColor, null));
+        actions.add(new MapAction("FLY_TO", lng, lat, safeHeight, safeLabel, safeColor, null, null));
         return "已记录飞行指令：" + (safeLabel != null ? safeLabel : "") + "(" + lng + ", " + lat + ")，高度 " + safeHeight + " 米。";
     }
 
@@ -63,7 +63,7 @@ public class GeoAgentTools {
         String safeLabel = (label == null || label.isBlank()) ? "标注点" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "yellow" : color.trim();
 
-        actions.add(new MapAction("ADD_MARKER", lng, lat, null, safeLabel, safeColor, null));
+        actions.add(new MapAction("ADD_MARKER", lng, lat, null, safeLabel, safeColor, null, null));
         return "已记录标注点指令：" + safeLabel + "(" + lng + ", " + lat + ")，颜色 " + safeColor + "。";
     }
 
@@ -105,7 +105,7 @@ public class GeoAgentTools {
         feature.put("geometry", geometry);
         feature.put("properties", properties);
 
-        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, feature));
+        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, feature, null));
         return "已记录画线指令（GeoJSON LineString）：" + safeLabel
                 + "，从 (" + startLng + ", " + startLat + ") 到 (" + endLng + ", " + endLat + ")。";
     }
@@ -137,16 +137,109 @@ public class GeoAgentTools {
         return String.format("两点间球面直线距离约为 %.2f 公里（%.0f 米）。", km, km * 1000);
     }
 
+    @Tool(description = "在地图上绘制一个多边形区域（底层生成标准 GeoJSON Polygon），适合圈定城市/湖泊/警戒区")
+    public String drawPolygon(
+            @ToolParam(description = "顶点经纬度数组，至少 3 个点，每个元素为 [lng, lat]，无需重复首尾点") List<List<Double>> coordinates,
+            @ToolParam(description = "区域名称") String label,
+            @ToolParam(description = "区域颜色英文名，如 cyan、red、yellow、orange、lime") String color
+    ) {
+        if (coordinates == null || coordinates.size() < 3) {
+            return "多边形参数无效：至少需要 3 个 [lng, lat] 顶点。";
+        }
+        List<List<Double>> ring = new ArrayList<>();
+        for (List<Double> pt : coordinates) {
+            if (pt == null || pt.size() < 2) {
+                return "多边形参数无效：每个顶点必须包含 [lng, lat]。";
+            }
+            double lng = pt.get(0);
+            double lat = pt.get(1);
+            String err = validateCoord(lng, lat);
+            if (err != null) {
+                return "多边形顶点无效：" + err;
+            }
+            ring.add(List.of(lng, lat));
+        }
+        // GeoJSON Polygon 规范要求首尾点闭合
+        List<Double> first = ring.get(0);
+        List<Double> last = ring.get(ring.size() - 1);
+        if (!first.get(0).equals(last.get(0)) || !first.get(1).equals(last.get(1))) {
+            ring.add(List.of(first.get(0), first.get(1)));
+        }
+
+        String safeLabel = (label == null || label.isBlank()) ? "区域" : label.trim();
+        String safeColor = (color == null || color.isBlank()) ? "cyan" : color.trim();
+
+        Map<String, Object> geometry = new LinkedHashMap<>();
+        geometry.put("type", "Polygon");
+        geometry.put("coordinates", List.of(ring));
+
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("name", safeLabel);
+        properties.put("color", safeColor);
+
+        Map<String, Object> feature = new LinkedHashMap<>();
+        feature.put("type", "Feature");
+        feature.put("geometry", geometry);
+        feature.put("properties", properties);
+
+        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, feature, null));
+        return "已记录多边形绘制指令（GeoJSON Polygon）：" + safeLabel + "，共 " + coordinates.size() + " 个顶点。";
+    }
+
+    @Tool(description = "动态调整底图配图风格与滤镜（亮度/对比度/饱和度/色相/伽马）。theme 可选 default、dark、night、blueprint、vintage")
+    public String updateBasemapStyle(
+            @ToolParam(description = "主题预设：default(默认)、dark(暗黑指挥)、night(深夜冷色)、blueprint(蓝图风)、vintage(复古胶片)") String theme,
+            @ToolParam(description = "亮度倍率 0.2~2.5，传 0 表示使用主题默认值") double brightness,
+            @ToolParam(description = "对比度倍率 0.5~2.5，传 0 表示使用主题默认值") double contrast,
+            @ToolParam(description = "饱和度倍率 0~2.5，传负数表示使用主题默认值") double saturation,
+            @ToolParam(description = "色相偏移 -3.14~3.14，传 0 表示不偏移") double hue,
+            @ToolParam(description = "伽马值 0.3~2.5，传 0 表示使用主题默认值") double gamma
+    ) {
+        String safeTheme = (theme == null || theme.isBlank()) ? "default" : theme.trim().toLowerCase();
+        Map<String, Object> style = new LinkedHashMap<>();
+        style.put("theme", safeTheme);
+        if (brightness > 0) style.put("brightness", clamp(brightness, 0.2, 2.5));
+        if (contrast > 0) style.put("contrast", clamp(contrast, 0.5, 2.5));
+        if (saturation >= 0) style.put("saturation", clamp(saturation, 0.0, 2.5));
+        if (hue != 0) style.put("hue", clamp(hue, -3.14, 3.14));
+        if (gamma > 0) style.put("gamma", clamp(gamma, 0.3, 2.5));
+
+        actions.add(new MapAction("UPDATE_STYLE", null, null, null, safeTheme, null, null, style));
+        return "已记录底图配图风格更新指令：theme=" + safeTheme + "，参数=" + style;
+    }
+
+    @Tool(description = "动态切换三维地球的环境光照、雾效与大气层（营造黎明/正午/黄昏/午夜等氛围）")
+    public String setEnvironment(
+            @ToolParam(description = "时段：dawn(黎明)、noon(正午)、dusk(黄昏)、midnight(午夜)") String timeOfDay,
+            @ToolParam(description = "是否开启地球太阳光照阴影") boolean enableLighting,
+            @ToolParam(description = "是否开启大气雾效") boolean enableFog,
+            @ToolParam(description = "是否显示天空大气层光晕") boolean skyAtmosphere
+    ) {
+        String safeTime = (timeOfDay == null || timeOfDay.isBlank()) ? "noon" : timeOfDay.trim().toLowerCase();
+        Map<String, Object> env = new LinkedHashMap<>();
+        env.put("timeOfDay", safeTime);
+        env.put("enableLighting", enableLighting);
+        env.put("enableFog", enableFog);
+        env.put("skyAtmosphere", skyAtmosphere);
+
+        actions.add(new MapAction("SET_ENVIRONMENT", null, null, null, safeTime, null, null, env));
+        return "已记录环境氛围更新指令：" + env;
+    }
+
     @Tool(description = "清空地图上所有已绘制的标注点和 GeoJSON 图形")
     public String clearMarkers() {
-        actions.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null));
+        actions.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null));
         return "已记录清空标注指令。";
     }
 
     @Tool(description = "将地图相机复位到默认中国全图视角")
     public String resetView() {
-        actions.add(new MapAction("RESET_VIEW", null, null, null, null, null, null));
+        actions.add(new MapAction("RESET_VIEW", null, null, null, null, null, null, null));
         return "已记录复位视角指令。";
+    }
+
+    private double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private String validateCoord(double lng, double lat) {

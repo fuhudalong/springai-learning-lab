@@ -48,7 +48,8 @@ public class GeoAgentEngine {
             2. 涉及“计算两点距离”时，必须调用 calculateDistanceKm 工具拿到精确结果，不要心算猜测。
             3. 如果用户要求画跨城连线并看清全貌，可以先 addMarker 标起点和终点，再 drawLine 连线，最后 flyTo 到两地中点（跨省约 1500000~2500000 米，同城约 15000~50000 米）。
             4. 所有坐标请使用 WGS84 经纬度。如果只是普通聊天或问答，可以不调用任何工具直接回复。
-            5. 工具执行完毕后，用简洁清晰的中文总结你执行了哪些操作以及计算结果。
+            5. 当用户想调整地图配色/氛围/画区域时，使用 updateBasemapStyle、setEnvironment、drawPolygon 工具完成。
+            6. 工具执行完毕后，用简洁清晰的中文总结你执行了哪些操作以及计算结果。
             """;
 
     private final ChatModel chatModel;
