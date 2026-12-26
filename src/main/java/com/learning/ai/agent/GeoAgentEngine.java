@@ -109,14 +109,27 @@ public class GeoAgentEngine {
         int step = 0;
         while (step < safeMaxSteps) {
             step++;
+            boolean isFinalStep = (step == safeMaxSteps);
             emit(eventSink, AgentEvent.stepStart(step, safeMaxSteps));
-            log.debug("[Agent] session={} step={}/{} calling ChatModel...", sessionId, step, safeMaxSteps);
+            log.debug("[Agent] session={} step={}/{} finalStep={} calling ChatModel...",
+                    sessionId, step, safeMaxSteps, isFinalStep);
 
-            // 2. 调用大模型（只走这一步，不会自动跑工具）
-            ChatResponse chatResponse = chatModel.call(prompt);
+            // 2. 如果是最后一步，移除可用工具并软提醒模型收尾总结，防止硬截断导致白跑
+            Prompt requestPrompt = prompt;
+            if (isFinalStep) {
+                List<Message> wrapUpMessages = new ArrayList<>(prompt.getInstructions());
+                wrapUpMessages.add(new UserMessage("已到达最大执行步数上限，请停止调用任何工具，直接用简洁中文总结当前已完成的操作与结果。"));
+                ToolCallingChatOptions noToolOptions = ToolCallingChatOptions.builder()
+                        .internalToolExecutionEnabled(false)
+                        .build();
+                requestPrompt = new Prompt(wrapUpMessages, noToolOptions);
+            }
 
-            // 3. 停机判定：如果模型不再请求调用工具，说明它认为任务已完成
-            if (!chatResponse.hasToolCalls()) {
+            // 调用大模型（只走这一步，不会自动跑工具）
+            ChatResponse chatResponse = chatModel.call(requestPrompt);
+
+            // 3. 停机判定：如果模型不再请求调用工具（或已是强制收尾的最后一步），结束循环
+            if (isFinalStep || !chatResponse.hasToolCalls()) {
                 String finalText = extractAssistantText(chatResponse);
                 // 只把“用户提问 + 最终回答”写回长期会话记忆，避免中间工具草稿污染后续轮次注意力
                 saveTurn(sessionId, currentUserMessage, finalText);
