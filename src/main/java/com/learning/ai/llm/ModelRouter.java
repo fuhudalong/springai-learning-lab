@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -28,6 +29,16 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ModelRouter {
 
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
+
+    // 【P0 安全坑】api_key_env 若不做白名单限制，environment.getProperty(ep.apiKeyEnv()) 能读出任意 Spring 属性
+    // （例如填 spring.datasource.password 再把 baseUrl 指到自己服务器，点一下测速就会把数据库密码发出去！）
+    // 改法：只允许以 LLM_KEY_ 开头的自定义变量，或下面显式登记的供应商 Key 变量名。
+    private static final Set<String> ALLOWED_KEY_ENV_NAMES = Set.of(
+            "SILICONFLOW_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "GLM_API_KEY",
+            "OPENAI_API_KEY"
+    );
 
     public record ResolvedModel(String endpointId, String modelName, ChatModel chatModel) {
     }
@@ -63,16 +74,27 @@ public class ModelRouter {
         String apiKeyEnv = (req.apiKeyEnv() == null || req.apiKeyEnv().isBlank())
                 ? null
                 : req.apiKeyEnv().trim();
-        String apiKeyCipher = (req.apiKey() == null || req.apiKey().isBlank())
-                ? null
-                : apiKeyCrypto.encrypt(req.apiKey());
+        validateApiKeyEnv(apiKeyEnv);
+
+        String normalizedBaseUrl = req.baseUrl().trim();
+        boolean hasNewKey = req.apiKey() != null && !req.apiKey().isBlank();
+        String apiKeyCipher = hasNewKey ? apiKeyCrypto.encrypt(req.apiKey()) : null;
+
+        // 【P0 安全坑】若已有端点改了 baseUrl 却没填新 Key，必须清空原密文防止真 Key 被发往新地址
+        boolean clearCipherOnBaseUrlChange = false;
+        Optional<ModelEndpointRepository.Record> existing = repository.findById(req.id().trim());
+        if (existing.isPresent() && !normalizedBaseUrl.equals(existing.get().baseUrl()) && !hasNewKey) {
+            log.warn("[LLM] endpoint={} 的 baseUrl 已变更（{} -> {}），自动清空原加密密钥以防泄露",
+                    req.id().trim(), existing.get().baseUrl(), normalizedBaseUrl);
+            clearCipherOnBaseUrlChange = true;
+        }
 
         ModelEndpointRepository.Record rec = new ModelEndpointRepository.Record(
                 req.id().trim(),
                 role,
                 req.provider().trim().toLowerCase(),
                 req.displayName().trim(),
-                req.baseUrl().trim(),
+                normalizedBaseUrl,
                 completionsPath,
                 req.modelName().trim(),
                 apiKeyEnv,
@@ -84,7 +106,8 @@ public class ModelRouter {
                 req.priority() != null ? req.priority() : 100,
                 null
         );
-        repository.upsert(rec);
+        // repository.upsert(rec); // 旧调用：不区分 baseUrl 是否变更
+        repository.upsert(rec, clearCipherOnBaseUrlChange);
         modelCache.remove(rec.id());
     }
 
@@ -230,9 +253,31 @@ public class ModelRouter {
             }
         }
         if (ep.apiKeyEnv() != null && !ep.apiKeyEnv().isBlank()) {
+            // 【P0 安全坑】旧写法直接放行任意属性名：
+            // return environment.getProperty(ep.apiKeyEnv());
+            // 改法：读环境变量前再校验一次白名单（防御有人绕过 API 直接改库表）
+            if (!isAllowedKeyEnv(ep.apiKeyEnv())) {
+                log.warn("[LLM] 拒绝读取非白名单属性名 api_key_env={}", ep.apiKeyEnv());
+                return null;
+            }
             return environment.getProperty(ep.apiKeyEnv());
         }
         return null;
+    }
+
+    private void validateApiKeyEnv(String apiKeyEnv) {
+        if (apiKeyEnv == null || apiKeyEnv.isBlank()) {
+            return;
+        }
+        if (!isAllowedKeyEnv(apiKeyEnv)) {
+            throw new IllegalArgumentException(
+                    "非法 apiKeyEnv：" + apiKeyEnv + "（只允许 LLM_KEY_* 前缀或 " + ALLOWED_KEY_ENV_NAMES + "）"
+            );
+        }
+    }
+
+    private boolean isAllowedKeyEnv(String apiKeyEnv) {
+        return apiKeyEnv.startsWith("LLM_KEY_") || ALLOWED_KEY_ENV_NAMES.contains(apiKeyEnv);
     }
 
     private ModelEndpointView toView(ModelEndpointRepository.Record r) {

@@ -89,12 +89,14 @@ public class ModelEndpointRepository {
     }
 
     @Transactional
-    public void upsert(Record r) {
+    public void upsert(Record r, boolean clearCipherOnBaseUrlChange) {
         if (r.isDefault()) {
             jdbcTemplate.update("UPDATE model_endpoint SET is_default = FALSE, updated_at = NOW() WHERE role = ?", r.role());
         }
-        // 注意：COALESCE(EXCLUDED.api_key_cipher, model_endpoint.api_key_cipher)
-        // 编辑端点时若未重新填 Key（传入 null），自动保留原密文不被清空。
+        // 【P0 安全坑】旧写法无条件 COALESCE 保留原密文：
+        // 如果有人只把 baseUrl 改成恶意地址、不填 apiKey，旧密文会被保留并在下次调用/测速时把真实 Key 发给恶意地址！
+        // api_key_cipher = COALESCE(EXCLUDED.api_key_cipher, model_endpoint.api_key_cipher),
+        // 改法：当检测到 baseUrl 变化且未重新传入新 Key 时，强制清空密文（CASE WHEN ? THEN NULL ...）
         String sql = """
                 INSERT INTO model_endpoint
                     (id, role, provider, display_name, base_url, completions_path,
@@ -109,7 +111,10 @@ public class ModelEndpointRepository {
                     completions_path = EXCLUDED.completions_path,
                     model_name = EXCLUDED.model_name,
                     api_key_env = EXCLUDED.api_key_env,
-                    api_key_cipher = COALESCE(EXCLUDED.api_key_cipher, model_endpoint.api_key_cipher),
+                    api_key_cipher = CASE
+                        WHEN ? THEN NULL
+                        ELSE COALESCE(EXCLUDED.api_key_cipher, model_endpoint.api_key_cipher)
+                    END,
                     supports_thinking = EXCLUDED.supports_thinking,
                     supports_vision = EXCLUDED.supports_vision,
                     enabled = EXCLUDED.enabled,
@@ -120,7 +125,8 @@ public class ModelEndpointRepository {
         jdbcTemplate.update(sql,
                 r.id(), r.role(), r.provider(), r.displayName(), r.baseUrl(), r.completionsPath(),
                 r.modelName(), r.apiKeyEnv(), r.apiKeyCipher(), r.supportsThinking(), r.supportsVision(),
-                r.enabled(), r.isDefault(), r.priority());
+                r.enabled(), r.isDefault(), r.priority(),
+                clearCipherOnBaseUrlChange);
     }
 
     @Transactional

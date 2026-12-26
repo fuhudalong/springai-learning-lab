@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -78,6 +79,16 @@ public class GeoAgentEngine {
             int maxSteps,
             Consumer<AgentEvent> eventSink
     ) {
+        return run(sessionId, userInput, maxSteps, () -> false, eventSink);
+    }
+
+    public GeoAgentResponse run(
+            String sessionId,
+            String userInput,
+            int maxSteps,
+            BooleanSupplier isCancelled,
+            Consumer<AgentEvent> eventSink
+    ) {
         int safeMaxSteps = (maxSteps > 0) ? maxSteps : DEFAULT_MAX_STEPS;
 
         // 每请求创建一个独立的工具实例，收集本次产生的 MapAction，天然线程安全
@@ -108,6 +119,10 @@ public class GeoAgentEngine {
 
         int step = 0;
         while (step < safeMaxSteps) {
+            if (isCancelled.getAsBoolean()) {
+                log.info("[Agent] session={} run cancelled before step {}", sessionId, step + 1);
+                return new GeoAgentResponse("任务已取消。", tools.getActions());
+            }
             step++;
             boolean isFinalStep = (step == safeMaxSteps);
             emit(eventSink, AgentEvent.stepStart(step, safeMaxSteps));
@@ -147,13 +162,20 @@ public class GeoAgentEngine {
             }
 
             // 5. 执行本轮工具调用，记录耗时与新产生的 MapAction
+            if (isCancelled.getAsBoolean()) {
+                log.info("[Agent] session={} run cancelled before tool execution at step {}", sessionId, step);
+                return new GeoAgentResponse("任务已取消。", tools.getActions());
+            }
             int prevActionCount = tools.getActions().size();
             long startNs = System.nanoTime();
             ToolExecutionResult executionResult = toolCallingManager.executeToolCalls(prompt, chatResponse);
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
 
             List<MapAction> currentActions = tools.getActions();
-            List<MapAction> newActions = currentActions.subList(prevActionCount, currentActions.size());
+            // 【P2 并发安全坑】旧写法直接返回 subList 活视图，如果 SSE 异步缓冲序列化时原 list 发生变化，可能抛 ConcurrentModificationException：
+            // List<MapAction> newActions = currentActions.subList(prevActionCount, currentActions.size());
+            // 改法：立刻拷贝成不可变快照 List.copyOf(...)
+            List<MapAction> newActions = List.copyOf(currentActions.subList(prevActionCount, currentActions.size()));
 
             // 从 ToolExecutionResult 返回的会话历史中提取最新一条 ToolResponseMessage 作为结果摘要
             String toolSummary = extractLatestToolResponseSummary(executionResult.conversationHistory());

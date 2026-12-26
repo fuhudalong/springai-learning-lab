@@ -32,9 +32,13 @@ public class LlmController {
     }
 
     @PostMapping("/models")
-    public List<ModelEndpointView> upsertModel(@Valid @RequestBody ModelEndpointUpsertRequest request) {
-        modelRouter.upsert(request);
-        return modelRouter.listAllViews();
+    public ResponseEntity<?> upsertModel(@Valid @RequestBody ModelEndpointUpsertRequest request) {
+        try {
+            modelRouter.upsert(request);
+            return ResponseEntity.ok(modelRouter.listAllViews());
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(Map.of("message", ex.getMessage()));
+        }
     }
 
     @PostMapping("/models/{id}/default")
