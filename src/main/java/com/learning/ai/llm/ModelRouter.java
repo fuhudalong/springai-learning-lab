@@ -13,15 +13,16 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 应用内模型路由与探测引擎（对标 ba/host/llm/config.py + probes.py + compat.py）。
  *
- * 职责：
- * 1. 按 ModelRole（SMART / FAST / VISION / LOCAL）动态解析可用的 ChatModel；
- * 2. 缓存 OpenAiChatModel 实例，修改配置时 invalidate() 立刻热更新，不用重启后端；
- * 3. 提供 probe(id) 连通性与延迟探测（发极短 1 句请求测速）。
+ * API Key 解析优先级：
+ * 1. PostgreSQL model_endpoint.api_key_cipher（AES-256-GCM 加密存储，页面可直接录入）；
+ * 2. api_key_env 指定的环境变量 / application-local.yml；
+ * 3. 本地 Ollama 等无鉴权服务直接放行。
  */
 @Component
 public class ModelRouter {
@@ -32,6 +33,7 @@ public class ModelRouter {
     }
 
     private final ModelEndpointRepository repository;
+    private final ApiKeyCrypto apiKeyCrypto;
     private final Environment environment;
     private final ChatModel fallbackChatModel;
 
@@ -39,10 +41,12 @@ public class ModelRouter {
 
     public ModelRouter(
             ModelEndpointRepository repository,
+            ApiKeyCrypto apiKeyCrypto,
             Environment environment,
             ChatModel fallbackChatModel
     ) {
         this.repository = repository;
+        this.apiKeyCrypto = apiKeyCrypto;
         this.environment = environment;
         this.fallbackChatModel = fallbackChatModel;
     }
@@ -59,6 +63,9 @@ public class ModelRouter {
         String apiKeyEnv = (req.apiKeyEnv() == null || req.apiKeyEnv().isBlank())
                 ? null
                 : req.apiKeyEnv().trim();
+        String apiKeyCipher = (req.apiKey() == null || req.apiKey().isBlank())
+                ? null
+                : apiKeyCrypto.encrypt(req.apiKey());
 
         ModelEndpointRepository.Record rec = new ModelEndpointRepository.Record(
                 req.id().trim(),
@@ -69,6 +76,7 @@ public class ModelRouter {
                 completionsPath,
                 req.modelName().trim(),
                 apiKeyEnv,
+                apiKeyCipher,
                 Boolean.TRUE.equals(req.supportsThinking()),
                 Boolean.TRUE.equals(req.supportsVision()),
                 req.enabled() == null || req.enabled(),
@@ -93,10 +101,51 @@ public class ModelRouter {
     }
 
     /**
-     * 按角色挑选优先级最高且已配 Key（或无需 Key 的本地 Ollama）的端点；
-     * 如果数据库里暂无可用端点，自动回退到 Spring Boot 默认装配的 ChatModel。
+     * 安全删除端点（防把全部模型删光或删掉当前正在使用的默认模型）：
+     * 1. 若不存在返回 not_found；
+     * 2. 禁止删除 is_default = true 的端点（需先切换默认）；
+     * 3. 禁止删除最后一个处于启用状态的 SMART 端点。
+     */
+    public String deleteEndpoint(String id) {
+        Optional<ModelEndpointRepository.Record> opt = repository.findById(id);
+        if (opt.isEmpty()) {
+            return "NOT_FOUND";
+        }
+        ModelEndpointRepository.Record target = opt.get();
+        if (target.isDefault()) {
+            return "不能删除当前默认模型，请先将同角色的其他模型设为默认后再删除。";
+        }
+        if ("SMART".equals(target.role()) && target.enabled() && repository.countEnabledByRole(ModelRole.SMART) <= 1) {
+            return "不能删除最后一个启用的 SMART 主模型。";
+        }
+        repository.deleteById(id);
+        modelCache.remove(id);
+        return "OK";
+    }
+
+    /**
+     * 按角色解析模型：
+     * - 优先返回该角色下已就绪的最高优先级端点；
+     * - 若非 SMART 角色暂无可用端点，自动回退借用 SMART（只配 1 个模型也能跑通全局）；
+     * - 最终兜底回退到 Spring Boot 默认装配的 ChatModel。
      */
     public ResolvedModel resolve(ModelRole role) {
+        ResolvedModel direct = findReadyByRole(role);
+        if (direct != null) {
+            return direct;
+        }
+        if (role != ModelRole.SMART) {
+            ResolvedModel smartFallback = findReadyByRole(ModelRole.SMART);
+            if (smartFallback != null) {
+                log.info("[LLM] role={} 暂无可用端点，回退借用 SMART ({})", role, smartFallback.endpointId());
+                return smartFallback;
+            }
+        }
+        log.warn("[LLM] role={} 无可用已配置端点，回退至默认 Spring ChatModel", role);
+        return new ResolvedModel("spring-default", "default", fallbackChatModel);
+    }
+
+    private ResolvedModel findReadyByRole(ModelRole role) {
         List<ModelEndpointRepository.Record> candidates = repository.findEnabledByRole(role);
         for (ModelEndpointRepository.Record ep : candidates) {
             if (isKeyReady(ep)) {
@@ -105,13 +154,9 @@ public class ModelRouter {
                 return new ResolvedModel(ep.id(), ep.modelName(), model);
             }
         }
-        log.warn("[LLM] role={} 无可用已配置端点，回退至默认 Spring ChatModel", role);
-        return new ResolvedModel("spring-default", "default", fallbackChatModel);
+        return null;
     }
 
-    /**
-     * 实测指定端点的连通性与端到端延迟（ms）。
-     */
     public ModelProbeResult probe(String id) {
         ModelEndpointRepository.Record ep = repository.findById(id).orElse(null);
         if (ep == null) {
@@ -123,7 +168,7 @@ public class ModelRouter {
                     ep.modelName(),
                     false,
                     0,
-                    "缺少密钥配置：" + ep.apiKeyEnv() + "（请在 application-local.yml 或环境变量中设置）"
+                    "未配置 API Key（点击「编辑」即可直接加密存入数据库）"
             );
         }
 
@@ -154,7 +199,7 @@ public class ModelRouter {
         String apiKey = resolveApiKey(ep);
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(ep.baseUrl())
-                .apiKey(apiKey)
+                .apiKey(apiKey != null ? apiKey : "ollama")
                 .completionsPath(ep.completionsPath())
                 .build();
 
@@ -168,23 +213,34 @@ public class ModelRouter {
     }
 
     private boolean isKeyReady(ModelEndpointRepository.Record ep) {
-        if (ep.apiKeyEnv() == null || ep.apiKeyEnv().isBlank()) {
-            // 本地 Ollama 等无鉴权服务直接视为就绪
+        // 1. 本地无鉴权服务（无 env 也无 DB 密文，如 ollama）直接就绪
+        if ((ep.apiKeyEnv() == null || ep.apiKeyEnv().isBlank())
+                && (ep.apiKeyCipher() == null || ep.apiKeyCipher().isBlank())) {
             return true;
         }
-        String key = environment.getProperty(ep.apiKeyEnv());
+        String key = resolveApiKey(ep);
         return key != null && !key.isBlank() && !key.startsWith("your-");
     }
 
     private String resolveApiKey(ModelEndpointRepository.Record ep) {
-        if (ep.apiKeyEnv() == null || ep.apiKeyEnv().isBlank()) {
-            return "ollama";
+        if (ep.apiKeyCipher() != null && !ep.apiKeyCipher().isBlank()) {
+            String decrypted = apiKeyCrypto.decrypt(ep.apiKeyCipher());
+            if (decrypted != null && !decrypted.isBlank()) {
+                return decrypted;
+            }
         }
-        String key = environment.getProperty(ep.apiKeyEnv());
-        return (key != null && !key.isBlank()) ? key : "missing-key";
+        if (ep.apiKeyEnv() != null && !ep.apiKeyEnv().isBlank()) {
+            return environment.getProperty(ep.apiKeyEnv());
+        }
+        return null;
     }
 
     private ModelEndpointView toView(ModelEndpointRepository.Record r) {
+        String resolvedKey = resolveApiKey(r);
+        boolean ready = isKeyReady(r);
+        String masked = (resolvedKey != null && !resolvedKey.isBlank() && !resolvedKey.startsWith("your-"))
+                ? apiKeyCrypto.mask(resolvedKey)
+                : null;
         return new ModelEndpointView(
                 r.id(),
                 r.role(),
@@ -194,7 +250,8 @@ public class ModelRouter {
                 r.completionsPath(),
                 r.modelName(),
                 r.apiKeyEnv(),
-                isKeyReady(r),
+                ready,
+                masked,
                 r.supportsThinking(),
                 r.supportsVision(),
                 r.enabled(),

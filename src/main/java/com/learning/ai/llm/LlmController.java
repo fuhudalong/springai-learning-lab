@@ -2,6 +2,7 @@ package com.learning.ai.llm;
 
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 模型路由配置与测速接口（供前端「模型」Tab 调用）。
@@ -47,6 +49,18 @@ public class LlmController {
     public ResponseEntity<List<ModelEndpointView>> toggleEnabled(@PathVariable String id) {
         if (!modelRouter.toggleEnabled(id)) {
             return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(modelRouter.listAllViews());
+    }
+
+    @DeleteMapping("/models/{id}")
+    public ResponseEntity<?> deleteModel(@PathVariable String id) {
+        String status = modelRouter.deleteEndpoint(id);
+        if ("NOT_FOUND".equals(status)) {
+            return ResponseEntity.notFound().build();
+        }
+        if (!"OK".equals(status)) {
+            return ResponseEntity.badRequest().body(Map.of("message", status));
         }
         return ResponseEntity.ok(modelRouter.listAllViews());
     }

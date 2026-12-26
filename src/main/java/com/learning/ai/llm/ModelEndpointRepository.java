@@ -26,6 +26,7 @@ public class ModelEndpointRepository {
             String completionsPath,
             String modelName,
             String apiKeyEnv,
+            String apiKeyCipher,
             boolean supportsThinking,
             boolean supportsVision,
             boolean enabled,
@@ -46,7 +47,7 @@ public class ModelEndpointRepository {
     public List<Record> findAll() {
         String sql = """
                 SELECT id, role, provider, display_name, base_url, completions_path,
-                       model_name, api_key_env, supports_thinking, supports_vision,
+                       model_name, api_key_env, api_key_cipher, supports_thinking, supports_vision,
                        enabled, is_default, priority, updated_at
                 FROM model_endpoint
                 ORDER BY role ASC, is_default DESC, priority ASC, id ASC
@@ -57,7 +58,7 @@ public class ModelEndpointRepository {
     public Optional<Record> findById(String id) {
         String sql = """
                 SELECT id, role, provider, display_name, base_url, completions_path,
-                       model_name, api_key_env, supports_thinking, supports_vision,
+                       model_name, api_key_env, api_key_cipher, supports_thinking, supports_vision,
                        enabled, is_default, priority, updated_at
                 FROM model_endpoint
                 WHERE id = ?
@@ -69,7 +70,7 @@ public class ModelEndpointRepository {
     public List<Record> findEnabledByRole(ModelRole role) {
         String sql = """
                 SELECT id, role, provider, display_name, base_url, completions_path,
-                       model_name, api_key_env, supports_thinking, supports_vision,
+                       model_name, api_key_env, api_key_cipher, supports_thinking, supports_vision,
                        enabled, is_default, priority, updated_at
                 FROM model_endpoint
                 WHERE role = ? AND enabled = TRUE
@@ -78,17 +79,28 @@ public class ModelEndpointRepository {
         return jdbcTemplate.query(sql, ROW_MAPPER, role.name());
     }
 
+    public int countEnabledByRole(ModelRole role) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM model_endpoint WHERE role = ? AND enabled = TRUE",
+                Integer.class,
+                role.name()
+        );
+        return count != null ? count : 0;
+    }
+
     @Transactional
     public void upsert(Record r) {
         if (r.isDefault()) {
             jdbcTemplate.update("UPDATE model_endpoint SET is_default = FALSE, updated_at = NOW() WHERE role = ?", r.role());
         }
+        // 注意：COALESCE(EXCLUDED.api_key_cipher, model_endpoint.api_key_cipher)
+        // 编辑端点时若未重新填 Key（传入 null），自动保留原密文不被清空。
         String sql = """
                 INSERT INTO model_endpoint
                     (id, role, provider, display_name, base_url, completions_path,
-                     model_name, api_key_env, supports_thinking, supports_vision,
+                     model_name, api_key_env, api_key_cipher, supports_thinking, supports_vision,
                      enabled, is_default, priority, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
                 ON CONFLICT (id) DO UPDATE SET
                     role = EXCLUDED.role,
                     provider = EXCLUDED.provider,
@@ -97,6 +109,7 @@ public class ModelEndpointRepository {
                     completions_path = EXCLUDED.completions_path,
                     model_name = EXCLUDED.model_name,
                     api_key_env = EXCLUDED.api_key_env,
+                    api_key_cipher = COALESCE(EXCLUDED.api_key_cipher, model_endpoint.api_key_cipher),
                     supports_thinking = EXCLUDED.supports_thinking,
                     supports_vision = EXCLUDED.supports_vision,
                     enabled = EXCLUDED.enabled,
@@ -106,7 +119,7 @@ public class ModelEndpointRepository {
                 """;
         jdbcTemplate.update(sql,
                 r.id(), r.role(), r.provider(), r.displayName(), r.baseUrl(), r.completionsPath(),
-                r.modelName(), r.apiKeyEnv(), r.supportsThinking(), r.supportsVision(),
+                r.modelName(), r.apiKeyEnv(), r.apiKeyCipher(), r.supportsThinking(), r.supportsVision(),
                 r.enabled(), r.isDefault(), r.priority());
     }
 
@@ -130,6 +143,10 @@ public class ModelEndpointRepository {
         return rows > 0;
     }
 
+    public boolean deleteById(String id) {
+        return jdbcTemplate.update("DELETE FROM model_endpoint WHERE id = ?", id) > 0;
+    }
+
     private static Record mapRow(ResultSet rs, int rowNum) throws SQLException {
         return new Record(
                 rs.getString("id"),
@@ -140,6 +157,7 @@ public class ModelEndpointRepository {
                 rs.getString("completions_path"),
                 rs.getString("model_name"),
                 rs.getString("api_key_env"),
+                rs.getString("api_key_cipher"),
                 rs.getBoolean("supports_thinking"),
                 rs.getBoolean("supports_vision"),
                 rs.getBoolean("enabled"),

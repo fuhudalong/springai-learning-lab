@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS model_endpoint (
     completions_path  VARCHAR(128) NOT NULL DEFAULT '/v1/chat/completions',
     model_name        VARCHAR(128) NOT NULL,
     api_key_env       VARCHAR(64),
+    api_key_cipher    TEXT,
     supports_thinking BOOLEAN      NOT NULL DEFAULT FALSE,
     supports_vision   BOOLEAN      NOT NULL DEFAULT FALSE,
     enabled           BOOLEAN      NOT NULL DEFAULT TRUE,
@@ -20,6 +21,9 @@ CREATE TABLE IF NOT EXISTS model_endpoint (
     priority          INT          NOT NULL DEFAULT 100,
     updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+
+-- 幂等兼容已建旧表（新增 AES-256-GCM 加密密钥列）
+ALTER TABLE model_endpoint ADD COLUMN IF NOT EXISTS api_key_cipher TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_model_endpoint_role_priority
     ON model_endpoint (role, enabled, is_default DESC, priority ASC);
