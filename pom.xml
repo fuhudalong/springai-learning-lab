@@ -56,7 +56,11 @@
             <artifactId>spring-ai-starter-model-openai</artifactId>
         </dependency>
 
-        <!-- PostgreSQL 驱动 + Spring Boot JDBC + Spring AI JDBC 记忆仓储（替换内存 Map） -->
+        <!-- PostgreSQL 驱动 + Spring Data JPA + Spring Boot JDBC + Spring AI JDBC 记忆仓储 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jdbc</artifactId>
