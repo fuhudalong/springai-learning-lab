@@ -166,14 +166,41 @@ public class GeoAgentEngine {
 
             int prevActionCount = tools.getActions().size();
             long startNs = System.nanoTime();
-            ToolExecutionResult executionResult = toolCallingManager.executeToolCalls(prompt, chatResponse);
-            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-
-            List<MapAction> currentActions = tools.getActions();
-            List<MapAction> newActions = List.copyOf(currentActions.subList(prevActionCount, currentActions.size()));
-
-            String toolSummary = extractLatestToolResponseSummary(executionResult.conversationHistory());
+            List<Message> nextConversationHistory;
+            String toolSummary;
+            List<MapAction> newActions;
             String toolLabel = toolCalls.size() == 1 ? toolCalls.get(0).name() : toolCalls.size() + " 个工具";
+
+            // 【可自愈错误兜底】旧写法直接调用，模型偶尔吐出单引号 JSON 等非法参数时会直接打死整轮对话：
+            // ToolExecutionResult executionResult = toolCallingManager.executeToolCalls(prompt, chatResponse);
+            // 改法：捕获工具参数解析/执行异常，按协议为每个 tool_call.id 构造错误 ToolResponseMessage 喂回模型让其下一轮自我修正！
+            try {
+                ToolExecutionResult executionResult = toolCallingManager.executeToolCalls(prompt, chatResponse);
+                nextConversationHistory = executionResult.conversationHistory();
+                List<MapAction> currentActions = tools.getActions();
+                newActions = List.copyOf(currentActions.subList(prevActionCount, currentActions.size()));
+                toolSummary = extractLatestToolResponseSummary(nextConversationHistory);
+            } catch (Exception ex) {
+                String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                log.warn("[Agent] session={} runId={} step={} 工具解析/执行异常，回传模型自愈: {}",
+                        sessionId, runId, step, errMsg);
+
+                String feedback = "工具调用参数解析或执行失败（请务必使用标准双引号 JSON 且严格匹配参数类型重新调用）：" + errMsg;
+                List<ToolResponseMessage.ToolResponse> errorResponses = new ArrayList<>();
+                for (AssistantMessage.ToolCall tc : toolCalls) {
+                    errorResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), feedback));
+                }
+                ToolResponseMessage errorMsg = ToolResponseMessage.builder()
+                        .responses(errorResponses)
+                        .build();
+
+                nextConversationHistory = new ArrayList<>(prompt.getInstructions());
+                nextConversationHistory.add(assistantMessage);
+                nextConversationHistory.add(errorMsg);
+                newActions = List.of();
+                toolSummary = "[已触发自愈重调] " + errMsg;
+            }
+            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
 
             // 落库工具结果与每条新产生的 MAP_ACTION 事件（供刷新与撤回确定性重放）
             Map<String, Object> resultPayload = new LinkedHashMap<>();
@@ -186,7 +213,7 @@ public class GeoAgentEngine {
             }
 
             emit(eventSink, AgentEvent.toolResult(step, safeMaxSteps, toolLabel, toolSummary, durationMs, newActions));
-            prompt = new Prompt(executionResult.conversationHistory(), chatOptions);
+            prompt = new Prompt(nextConversationHistory, chatOptions);
         }
 
         String fallbackReply = "已达到最大思考步数上限（" + safeMaxSteps + " 步）。";
