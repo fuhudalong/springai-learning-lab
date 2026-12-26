@@ -1,6 +1,7 @@
 package com.learning.ai.tool;
 
 import com.learning.ai.model.MapAction;
+import com.learning.ai.session.SceneState;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -8,25 +9,66 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
- * GeoAI Agent 原子工具集（每请求创建一个新实例，天然线程安全，不用 ThreadLocal）。
+ * GeoAI Agent 原子工具集（每请求创建一个新实例，并持有当前会话的 SceneState 副本）。
  *
- * 核心架构思想（来自“确定性闸门”原则）：
- * 1. 大模型负责决策“调哪些工具、按什么顺序、传什么参数”；
- * 2. Java 工具负责参数边界硬校验、真实数学计算（如 Haversine 测距）以及构造标准 GeoJSON；
- * 3. 前端 Cesium 只负责执行收集到的 actions 动作队列。
- *
- * 这样既释放了大模型的灵活性（一句话可触发多步操作），又保证了输出数据结构 100% 可控。
+ * 相比旧版的核心升级：
+ * - 每个标绘点/线/面都会分配唯一 entityId（如 m-a1b2 / g-c3d4）；
+ * - 新增 getScene / updateEntity / removeEntity 三个工具，让 AI 真正“知道地球上有什么”并支持精确修改与单删！
  */
 public class GeoAgentTools {
 
     private static final double EARTH_RADIUS_KM = 6371.0088;
 
+    private final SceneState sceneState;
     private final List<MapAction> actions = new ArrayList<>();
+
+    public GeoAgentTools(SceneState sceneState) {
+        this.sceneState = (sceneState != null) ? sceneState : SceneState.empty();
+    }
 
     public List<MapAction> getActions() {
         return List.copyOf(actions);
+    }
+
+    @Tool(description = "查看当前三维地球上已有的全部标绘实体（含 entityId、名称、颜色、坐标）、底图风格与环境氛围。修改或删除已有图形前应先调用此工具获取 entityId。")
+    public String getScene() {
+        return sceneState.toSummaryText();
+    }
+
+    @Tool(description = "按 entityId 修改已有标绘实体的颜色或名称（例如“把刚才那条线改成红色”）")
+    public String updateEntity(
+            @ToolParam(description = "要修改的实体 entityId，可通过 getScene 获取") String entityId,
+            @ToolParam(description = "新的颜色英文名，如 red、cyan、yellow、orange、lime；不改则传空字符串") String newColor,
+            @ToolParam(description = "新的名称标签；不改则传空字符串") String newLabel
+    ) {
+        if (entityId == null || entityId.isBlank() || !sceneState.hasEntity(entityId.trim())) {
+            return "未找到 entityId=" + entityId + "，请先调用 getScene() 查看当前存在的实体 ID。";
+        }
+        String id = entityId.trim();
+        String safeColor = (newColor == null || newColor.isBlank()) ? null : newColor.trim();
+        String safeLabel = (newLabel == null || newLabel.isBlank()) ? null : newLabel.trim();
+        if (safeColor == null && safeLabel == null) {
+            return "未指定需要修改的新颜色或新名称。";
+        }
+
+        MapAction action = new MapAction("UPDATE_ENTITY", id, null, null, null, safeLabel, safeColor, null, null);
+        recordAction(action);
+        return "已更新实体 " + id + "（newColor=" + safeColor + ", newLabel=" + safeLabel + "）。";
+    }
+
+    @Tool(description = "按 entityId 删除地图上的单个标绘实体（不影响其他图形）")
+    public String removeEntity(
+            @ToolParam(description = "要删除的实体 entityId，可通过 getScene 获取") String entityId
+    ) {
+        if (entityId == null || entityId.isBlank() || !sceneState.hasEntity(entityId.trim())) {
+            return "未找到 entityId=" + entityId + "，请先调用 getScene() 查看当前存在的实体 ID。";
+        }
+        String id = entityId.trim();
+        recordAction(new MapAction("REMOVE_ENTITY", id, null, null, null, null, null, null, null));
+        return "已删除实体 " + id + "。";
     }
 
     @Tool(description = "将地图相机飞行到指定经纬度（WGS84），可同时在目的地添加标注点")
@@ -44,9 +86,11 @@ public class GeoAgentTools {
         double safeHeight = (height > 0 && height <= 20_000_000) ? height : 50_000;
         String safeLabel = (label == null || label.isBlank()) ? null : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "red" : color.trim();
+        String entityId = (safeLabel != null) ? nextId("m") : null;
 
-        actions.add(new MapAction("FLY_TO", lng, lat, safeHeight, safeLabel, safeColor, null, null));
-        return "已记录飞行指令：" + (safeLabel != null ? safeLabel : "") + "(" + lng + ", " + lat + ")，高度 " + safeHeight + " 米。";
+        recordAction(new MapAction("FLY_TO", entityId, lng, lat, safeHeight, safeLabel, safeColor, null, null));
+        return "已记录飞行指令：" + (safeLabel != null ? safeLabel + " (entityId=" + entityId + ") " : "")
+                + "(" + lng + ", " + lat + ")，高度 " + safeHeight + " 米。";
     }
 
     @Tool(description = "在地图指定经纬度（WGS84）添加一个点标注（不强制大幅拉近镜头）")
@@ -62,9 +106,10 @@ public class GeoAgentTools {
         }
         String safeLabel = (label == null || label.isBlank()) ? "标注点" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "yellow" : color.trim();
+        String entityId = nextId("m");
 
-        actions.add(new MapAction("ADD_MARKER", lng, lat, null, safeLabel, safeColor, null, null));
-        return "已记录标注点指令：" + safeLabel + "(" + lng + ", " + lat + ")，颜色 " + safeColor + "。";
+        recordAction(new MapAction("ADD_MARKER", entityId, lng, lat, null, safeLabel, safeColor, null, null));
+        return "已记录标注点指令：" + safeLabel + " (entityId=" + entityId + ", " + lng + ", " + lat + ")，颜色 " + safeColor + "。";
     }
 
     @Tool(description = "在两点之间绘制一条折线连线（底层生成标准 GeoJSON LineString）")
@@ -87,8 +132,8 @@ public class GeoAgentTools {
 
         String safeLabel = (label == null || label.isBlank()) ? "连线" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "cyan" : color.trim();
+        String entityId = nextId("g");
 
-        // 由确定性的 Java 代码构造标准 RFC 7946 GeoJSON，不让模型手拼嵌套 JSON
         Map<String, Object> geometry = new LinkedHashMap<>();
         geometry.put("type", "LineString");
         geometry.put("coordinates", List.of(
@@ -97,6 +142,7 @@ public class GeoAgentTools {
         ));
 
         Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("entityId", entityId);
         properties.put("name", safeLabel);
         properties.put("color", safeColor);
 
@@ -105,9 +151,59 @@ public class GeoAgentTools {
         feature.put("geometry", geometry);
         feature.put("properties", properties);
 
-        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, feature, null));
-        return "已记录画线指令（GeoJSON LineString）：" + safeLabel
-                + "，从 (" + startLng + ", " + startLat + ") 到 (" + endLng + ", " + endLat + ")。";
+        recordAction(new MapAction("ADD_GEOJSON", entityId, null, null, null, safeLabel, safeColor, feature, null));
+        return "已记录画线指令：" + safeLabel + " (entityId=" + entityId + ")，从 ("
+                + startLng + ", " + startLat + ") 到 (" + endLng + ", " + endLat + ")。";
+    }
+
+    @Tool(description = "在地图上绘制一个多边形区域（底层生成标准 GeoJSON Polygon），适合圈定城市/湖泊/警戒区")
+    public String drawPolygon(
+            @ToolParam(description = "顶点经纬度数组，至少 3 个点，每个元素为 [lng, lat]，无需重复首尾点") List<List<Double>> coordinates,
+            @ToolParam(description = "区域名称") String label,
+            @ToolParam(description = "区域颜色英文名，如 cyan、red、yellow、orange、lime") String color
+    ) {
+        if (coordinates == null || coordinates.size() < 3) {
+            return "多边形参数无效：至少需要 3 个 [lng, lat] 顶点。";
+        }
+        List<List<Double>> ring = new ArrayList<>();
+        for (List<Double> pt : coordinates) {
+            if (pt == null || pt.size() < 2) {
+                return "多边形参数无效：每个顶点必须包含 [lng, lat]。";
+            }
+            double lng = pt.get(0);
+            double lat = pt.get(1);
+            String err = validateCoord(lng, lat);
+            if (err != null) {
+                return "多边形顶点无效：" + err;
+            }
+            ring.add(List.of(lng, lat));
+        }
+        List<Double> first = ring.get(0);
+        List<Double> last = ring.get(ring.size() - 1);
+        if (!first.get(0).equals(last.get(0)) || !first.get(1).equals(last.get(1))) {
+            ring.add(List.of(first.get(0), first.get(1)));
+        }
+
+        String safeLabel = (label == null || label.isBlank()) ? "区域" : label.trim();
+        String safeColor = (color == null || color.isBlank()) ? "cyan" : color.trim();
+        String entityId = nextId("g");
+
+        Map<String, Object> geometry = new LinkedHashMap<>();
+        geometry.put("type", "Polygon");
+        geometry.put("coordinates", List.of(ring));
+
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("entityId", entityId);
+        properties.put("name", safeLabel);
+        properties.put("color", safeColor);
+
+        Map<String, Object> feature = new LinkedHashMap<>();
+        feature.put("type", "Feature");
+        feature.put("geometry", geometry);
+        feature.put("properties", properties);
+
+        recordAction(new MapAction("ADD_GEOJSON", entityId, null, null, null, safeLabel, safeColor, feature, null));
+        return "已记录多边形绘制指令：" + safeLabel + " (entityId=" + entityId + ")，共 " + coordinates.size() + " 个顶点。";
     }
 
     @Tool(description = "使用 Haversine 球面公式精确计算两个经纬度点之间的直线距离（公里）。涉及距离计算时必须调用此工具，不要心算猜测。")
@@ -137,55 +233,6 @@ public class GeoAgentTools {
         return String.format("两点间球面直线距离约为 %.2f 公里（%.0f 米）。", km, km * 1000);
     }
 
-    @Tool(description = "在地图上绘制一个多边形区域（底层生成标准 GeoJSON Polygon），适合圈定城市/湖泊/警戒区")
-    public String drawPolygon(
-            @ToolParam(description = "顶点经纬度数组，至少 3 个点，每个元素为 [lng, lat]，无需重复首尾点") List<List<Double>> coordinates,
-            @ToolParam(description = "区域名称") String label,
-            @ToolParam(description = "区域颜色英文名，如 cyan、red、yellow、orange、lime") String color
-    ) {
-        if (coordinates == null || coordinates.size() < 3) {
-            return "多边形参数无效：至少需要 3 个 [lng, lat] 顶点。";
-        }
-        List<List<Double>> ring = new ArrayList<>();
-        for (List<Double> pt : coordinates) {
-            if (pt == null || pt.size() < 2) {
-                return "多边形参数无效：每个顶点必须包含 [lng, lat]。";
-            }
-            double lng = pt.get(0);
-            double lat = pt.get(1);
-            String err = validateCoord(lng, lat);
-            if (err != null) {
-                return "多边形顶点无效：" + err;
-            }
-            ring.add(List.of(lng, lat));
-        }
-        // GeoJSON Polygon 规范要求首尾点闭合
-        List<Double> first = ring.get(0);
-        List<Double> last = ring.get(ring.size() - 1);
-        if (!first.get(0).equals(last.get(0)) || !first.get(1).equals(last.get(1))) {
-            ring.add(List.of(first.get(0), first.get(1)));
-        }
-
-        String safeLabel = (label == null || label.isBlank()) ? "区域" : label.trim();
-        String safeColor = (color == null || color.isBlank()) ? "cyan" : color.trim();
-
-        Map<String, Object> geometry = new LinkedHashMap<>();
-        geometry.put("type", "Polygon");
-        geometry.put("coordinates", List.of(ring));
-
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("name", safeLabel);
-        properties.put("color", safeColor);
-
-        Map<String, Object> feature = new LinkedHashMap<>();
-        feature.put("type", "Feature");
-        feature.put("geometry", geometry);
-        feature.put("properties", properties);
-
-        actions.add(new MapAction("ADD_GEOJSON", null, null, null, safeLabel, safeColor, feature, null));
-        return "已记录多边形绘制指令（GeoJSON Polygon）：" + safeLabel + "，共 " + coordinates.size() + " 个顶点。";
-    }
-
     @Tool(description = "动态调整底图配图风格与滤镜（亮度/对比度/饱和度/色相/伽马）。theme 可选 default、dark、night、blueprint、vintage")
     public String updateBasemapStyle(
             @ToolParam(description = "主题预设：default(默认)、dark(暗黑指挥)、night(深夜冷色)、blueprint(蓝图风)、vintage(复古胶片)") String theme,
@@ -204,7 +251,7 @@ public class GeoAgentTools {
         if (hue != 0) style.put("hue", clamp(hue, -3.14, 3.14));
         if (gamma > 0) style.put("gamma", clamp(gamma, 0.3, 2.5));
 
-        actions.add(new MapAction("UPDATE_STYLE", null, null, null, safeTheme, null, null, style));
+        recordAction(new MapAction("UPDATE_STYLE", null, null, null, null, safeTheme, null, null, style));
         return "已记录底图配图风格更新指令：theme=" + safeTheme + "，参数=" + style;
     }
 
@@ -222,20 +269,29 @@ public class GeoAgentTools {
         env.put("enableFog", enableFog);
         env.put("skyAtmosphere", skyAtmosphere);
 
-        actions.add(new MapAction("SET_ENVIRONMENT", null, null, null, safeTime, null, null, env));
+        recordAction(new MapAction("SET_ENVIRONMENT", null, null, null, null, safeTime, null, null, env));
         return "已记录环境氛围更新指令：" + env;
     }
 
     @Tool(description = "清空地图上所有已绘制的标注点和 GeoJSON 图形")
     public String clearMarkers() {
-        actions.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null));
+        recordAction(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null, null));
         return "已记录清空标注指令。";
     }
 
     @Tool(description = "将地图相机复位到默认中国全图视角")
     public String resetView() {
-        actions.add(new MapAction("RESET_VIEW", null, null, null, null, null, null, null));
+        recordAction(new MapAction("RESET_VIEW", null, null, null, null, null, null, null, null));
         return "已记录复位视角指令。";
+    }
+
+    private void recordAction(MapAction action) {
+        actions.add(action);
+        sceneState.apply(action);
+    }
+
+    private String nextId(String prefix) {
+        return prefix + "-" + UUID.randomUUID().toString().substring(0, 6);
     }
 
     private double clamp(double value, double min, double max) {

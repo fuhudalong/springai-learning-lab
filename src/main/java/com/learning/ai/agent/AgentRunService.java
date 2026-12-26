@@ -2,6 +2,7 @@ package com.learning.ai.agent;
 
 import com.learning.ai.model.AgentEvent;
 import com.learning.ai.model.GeoAgentResponse;
+import com.learning.ai.session.SessionHistoryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -14,9 +15,10 @@ import java.util.function.Consumer;
 /**
  * 轻量运行治理服务（orchestrator 的最小雏形，位于 Controller 与 GeoAgentEngine 之间）。
  *
- * 解决两个并发与生命周期坑：
- * 1. 同一 sessionId 连点两次发送时，拒绝并发执行（由 Controller 返回 409 Conflict），避免互相覆盖记忆；
- * 2. 绑定 runId 与取消标志 AtomicBoolean，当浏览器断开或 SSE 超时时能立刻通知循环刹车，不再白烧 Token。
+ * 职责：
+ * 1. 同一 sessionId 并发互斥（冲突时由 Controller 返回 409 Conflict）；
+ * 2. 绑定 runId 与取消标志 AtomicBoolean，SSE 断开/超时时及时刹车；
+ * 3. 确保 chat_session 记录存在并更新最近活跃时间与默认标题。
  */
 @Service
 public class AgentRunService {
@@ -27,15 +29,14 @@ public class AgentRunService {
     }
 
     private final GeoAgentEngine engine;
+    private final SessionHistoryService sessionHistoryService;
     private final ConcurrentHashMap<String, RunHandle> activeRuns = new ConcurrentHashMap<>();
 
-    public AgentRunService(GeoAgentEngine engine) {
+    public AgentRunService(GeoAgentEngine engine, SessionHistoryService sessionHistoryService) {
         this.engine = engine;
+        this.sessionHistoryService = sessionHistoryService;
     }
 
-    /**
-     * 尝试为指定会话申请运行锁；若该会话已有正在执行的任务，返回 null（调用方应返回 409）。
-     */
     public RunHandle tryAcquire(String sessionId) {
         String runId = UUID.randomUUID().toString().substring(0, 8);
         RunHandle candidate = new RunHandle(runId, sessionId, new AtomicBoolean(false));
@@ -46,18 +47,12 @@ public class AgentRunService {
         return candidate;
     }
 
-    /**
-     * 标记指定 run 为已取消（由 SSE onCompletion / onTimeout / onError 触发）。
-     */
     public void cancel(RunHandle handle) {
         if (handle != null && handle.cancelled().compareAndSet(false, true)) {
             log.info("[Run] 收到取消信号 session={} runId={}", handle.sessionId(), handle.runId());
         }
     }
 
-    /**
-     * 执行 Agent 循环，并在 finally 中严格释放本 runId 持有的会话锁。
-     */
     public GeoAgentResponse execute(
             RunHandle handle,
             String message,
@@ -65,8 +60,10 @@ public class AgentRunService {
             Consumer<AgentEvent> eventSink
     ) {
         try {
+            sessionHistoryService.ensureSession(handle.sessionId(), message);
             return engine.run(
                     handle.sessionId(),
+                    handle.runId(),
                     message,
                     maxSteps,
                     handle.cancelled()::get,

@@ -35,10 +35,12 @@ CREATE TABLE IF NOT EXISTS chat_session (
 CREATE TABLE IF NOT EXISTS agent_history (
     entry_id          VARCHAR(64)  PRIMARY KEY,
     session_id        VARCHAR(128) NOT NULL REFERENCES chat_session(session_id) ON DELETE CASCADE,
+    run_id            VARCHAR(32),
+    run_status        VARCHAR(24),
     branch_id         VARCHAR(64)  NOT NULL DEFAULT 'main',
     parent_entry_id   VARCHAR(64),
     seq               BIGINT       NOT NULL,
-    event_type        VARCHAR(32)  NOT NULL, -- USER_MESSAGE / ASSISTANT_MESSAGE / TOOL_CALL / TOOL_RESULT / MAP_ACTION / CHECKPOINT
+    event_type        VARCHAR(32)  NOT NULL, -- USER_MESSAGE / ASSISTANT_MESSAGE / TOOL_CALL / TOOL_RESULT / MAP_ACTION / FINAL
     content           TEXT,
     payload_json      JSONB,
     map_state_json    JSONB,
@@ -46,6 +48,10 @@ CREATE TABLE IF NOT EXISTS agent_history (
     deprecated_reason VARCHAR(255),
     created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+
+-- 幂等兼容已建旧表（补充 run_id / run_status 用于识别中途崩溃残留）
+ALTER TABLE agent_history ADD COLUMN IF NOT EXISTS run_id VARCHAR(32);
+ALTER TABLE agent_history ADD COLUMN IF NOT EXISTS run_status VARCHAR(24);
 
 CREATE INDEX IF NOT EXISTS idx_agent_history_session_branch_seq
     ON agent_history (session_id, branch_id, seq);
