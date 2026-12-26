@@ -1,5 +1,7 @@
 package com.learning.ai.agent;
 
+import com.learning.ai.llm.ModelRole;
+import com.learning.ai.llm.ModelRouter;
 import com.learning.ai.model.AgentEvent;
 import com.learning.ai.model.GeoAgentResponse;
 import com.learning.ai.model.MapAction;
@@ -52,12 +54,12 @@ public class GeoAgentEngine {
             6. 工具执行完毕后，用简洁清晰的中文总结你执行了哪些操作以及计算结果。
             """;
 
-    private final ChatModel chatModel;
+    private final ModelRouter modelRouter;
     private final ChatMemory chatMemory;
     private final ToolCallingManager toolCallingManager;
 
-    public GeoAgentEngine(ChatModel chatModel, ChatMemory chatMemory) {
-        this.chatModel = chatModel;
+    public GeoAgentEngine(ModelRouter modelRouter, ChatMemory chatMemory) {
+        this.modelRouter = modelRouter;
         this.chatMemory = chatMemory;
         this.toolCallingManager = ToolCallingManager.builder().build();
     }
@@ -96,6 +98,11 @@ public class GeoAgentEngine {
         }
         UserMessage currentUserMessage = new UserMessage(userInput);
         messages.add(currentUserMessage);
+
+        // 按角色从 ModelRouter 动态解析当前生效的模型（在前端「模型」Tab 切换默认模型后立即生效）
+        ModelRouter.ResolvedModel resolved = modelRouter.resolve(ModelRole.SMART);
+        ChatModel chatModel = resolved.chatModel();
+        log.info("[Agent] session={} using endpoint={} ({})", sessionId, resolved.endpointId(), resolved.modelName());
 
         Prompt prompt = new Prompt(messages, chatOptions);
 

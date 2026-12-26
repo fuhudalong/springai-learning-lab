@@ -1,0 +1,58 @@
+package com.learning.ai.llm;
+
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/**
+ * 模型路由配置与测速接口（供前端「模型」Tab 调用）。
+ */
+@RestController
+@RequestMapping("/api/llm")
+public class LlmController {
+
+    private final ModelRouter modelRouter;
+
+    public LlmController(ModelRouter modelRouter) {
+        this.modelRouter = modelRouter;
+    }
+
+    @GetMapping("/models")
+    public List<ModelEndpointView> listModels() {
+        return modelRouter.listAllViews();
+    }
+
+    @PostMapping("/models")
+    public List<ModelEndpointView> upsertModel(@Valid @RequestBody ModelEndpointUpsertRequest request) {
+        modelRouter.upsert(request);
+        return modelRouter.listAllViews();
+    }
+
+    @PostMapping("/models/{id}/default")
+    public ResponseEntity<List<ModelEndpointView>> setDefault(@PathVariable String id) {
+        if (!modelRouter.setDefault(id)) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(modelRouter.listAllViews());
+    }
+
+    @PostMapping("/models/{id}/toggle")
+    public ResponseEntity<List<ModelEndpointView>> toggleEnabled(@PathVariable String id) {
+        if (!modelRouter.toggleEnabled(id)) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(modelRouter.listAllViews());
+    }
+
+    @PostMapping("/models/{id}/test")
+    public ModelProbeResult testModel(@PathVariable String id) {
+        return modelRouter.probe(id);
+    }
+}
