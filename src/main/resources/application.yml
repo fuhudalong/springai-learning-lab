@@ -4,6 +4,17 @@ server:
 spring:
   application:
     name: springai-learning-lab
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/geoai}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:}
+  ai:
+    chat:
+      memory:
+        repository:
+          jdbc:
+            # 建表统一由 sql/ 脚本维护（方便 Dockerfile / CI/CD），不依赖框架启动时自动建表
+            initialize-schema: never
   profiles:
     # 一键切换模型供应商，不需要改任何 Java 代码！
     # 可选值：siliconflow（默认） | deepseek | glm | ollama

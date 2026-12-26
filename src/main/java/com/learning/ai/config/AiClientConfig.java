@@ -4,30 +4,26 @@ import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
 import org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor;
 import org.springframework.ai.chat.memory.ChatMemory;
-import org.springframework.ai.chat.memory.InMemoryChatMemoryRepository;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
+import org.springframework.ai.chat.memory.repository.jdbc.JdbcChatMemoryRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
  * Spring AI 核心组件统一装配类。
  *
- * 为什么要单独抽 config 层？
- * 1. ChatClient 就像 MyBatis 的 SqlSessionTemplate 或 RestClient，属于全局可复用的客户端；
- * 2. 将默认系统提示词（System Prompt）、日志拦截器、记忆管理集中在这里，业务层无需重复拼接。
- * 3. 后续把内存记忆换成 Redis / JDBC，或新增 RAG Advisor，只需要改这一个地方。
+ * 记忆存储已从内存 Map 切换为 PostgreSQL（JdbcChatMemoryRepository，由 Starter 自动装配）：
+ * - 服务重启后对话记忆不丢失；
+ * - 建表由 sql/02_memory_and_sessions.sql 统一维护（initialize-schema: never）；
+ * - MessageWindowChatMemory 只保留最近 N 条消息，防止 Token 无限膨胀。
  */
 @Configuration
 public class AiClientConfig {
 
-    /**
-     * 对话记忆存储：学习阶段先用内存实现，后续可平滑替换为 JdbcChatMemoryRepository / Redis 实现。
-     * MessageWindowChatMemory 会只保留最近 N 条消息，防止 Token 无限膨胀。
-     */
     @Bean
-    public ChatMemory chatMemory() {
+    public ChatMemory chatMemory(JdbcChatMemoryRepository chatMemoryRepository) {
         return MessageWindowChatMemory.builder()
-                .chatMemoryRepository(new InMemoryChatMemoryRepository())
+                .chatMemoryRepository(chatMemoryRepository)
                 .maxMessages(10)
                 .build();
     }
@@ -43,7 +39,7 @@ public class AiClientConfig {
                 .defaultAdvisors(
                         // 记录请求/响应日志，学习时观察 Advisor 拦截链与实际发出的 Prompt 非常有用
                         new SimpleLoggerAdvisor(),
-                        // 自动按 conversationId 读写历史对话上下文
+                        // 自动按 conversationId 读写 PostgreSQL 历史对话上下文
                         MessageChatMemoryAdvisor.builder(chatMemory).build()
                 )
                 .build();
