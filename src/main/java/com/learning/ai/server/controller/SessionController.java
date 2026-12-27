@@ -7,13 +7,11 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * 多会话管理、历史恢复与线性撤回接口（供前端「对话」Tab 调用）。
@@ -31,14 +29,6 @@ public class SessionController {
     @GetMapping
     public List<SessionHistoryService.SessionView> listSessions() {
         return sessionHistoryService.listSessions();
-    }
-
-    @PostMapping
-    public SessionHistoryService.SessionView createSession(
-            @RequestBody(required = false) Map<String, String> body
-    ) {
-        String title = (body != null) ? body.get("title") : null;
-        return sessionHistoryService.createSession(title);
     }
 
     @GetMapping("/{sessionId}")

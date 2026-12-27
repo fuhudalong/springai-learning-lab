@@ -67,24 +67,10 @@ public class SessionHistoryService implements HistoryStore {
                 .toList();
     }
 
-    @Transactional
-    public SessionView createSession(String title) {
-        String id = "s-" + UUID.randomUUID().toString().substring(0, 8);
-        String safeTitle = (title == null || title.isBlank()) ? "新对话" : title.trim();
-        OffsetDateTime now = OffsetDateTime.now();
-
-        ChatSessionEntity entity = new ChatSessionEntity();
-        entity.setSessionId(id);
-        entity.setTitle(safeTitle);
-        entity.setActiveBranch("main");
-        entity.setCreatedAt(now);
-        entity.setUpdatedAt(now);
-        sessionRepository.save(entity);
-        return toSessionView(entity);
-    }
-
     /**
-     * 确保会话记录存在；如果是首次发消息且标题为默认“新对话”，自动取前 24 字作为会话标题。
+     * 懒创建（Lazy Session Creation）：仅在用户真正发出第一条消息时才落库建会话，
+     * 避免点“新建对话”不说话在 chat_session 表里留下大量空“新对话”垃圾记录。
+     * 如果是首次发消息且标题为默认“新对话”，自动取前 24 字作为会话标题。
      */
     @Transactional
     public void ensureSession(String sessionId, String firstUserMessage) {
