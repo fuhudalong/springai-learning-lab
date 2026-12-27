@@ -45,7 +45,7 @@ import java.util.function.Consumer;
  * - 不加 @Component（由 host.config.AiClientConfig 通过 @Bean 装配）；
  * - 不依赖 host.*、server.*、jakarta.persistence、spring-web；
  * - 所有外部能力通过 core.protocol.{ModelProvider, HistoryStore} SPI 倒置注入；
- * - 支持全链路 Token 级流式推理：实时捕获原生 reasoningContent / <think> 标签 / 调工具前判断依据，方便复盘 Bad Case。
+ * - 支持全链路 Token 级流式推理：实时捕获原生 reasoningContent / <think> 标签 / 调工具前判断依据。
  */
 public class GeoAgentEngine {
 
@@ -70,6 +70,15 @@ public class GeoAgentEngine {
             5. 全部工具执行完毕后，给用户一句清晰简洁的中文总结。
             """;
 
+    /**
+     * 单步流式调用大模型后的“打包返回值”：
+     *
+     * @param response       Spring AI 聚合后的完整 ChatResponse（里面包含拼好的完整 toolCalls 和 Token 用量统计）
+     * @param reasoningText  这一步收集到的深度思考文本（来自 reasoningContent 或 <think>...</think>）
+     * @param contentText    这一步收集到的普通正文文本（不含 <think> 标签）
+     * @param firstTokenMs   首字延迟（TTFT：从发请求到大模型吐出第 1 个字花了多少毫秒，衡量体感响应速度）
+     * @param totalLatencyMs 本步大模型从开始到整步流结束的总耗时（毫秒）
+     */
     private record StepStreamResult(
             ChatResponse response,
             String reasoningText,
@@ -157,7 +166,7 @@ public class GeoAgentEngine {
                 requestPrompt = new Prompt(wrapUpMessages, noToolOptions);
             }
 
-            // 4. Token 级流式调用模型：实时分离并推送 reasoningContent / <think> 思考流与正文打字机流
+            // 4. 流式调用大模型（替代原先阻塞傻等的 chatModel.call）
             StepStreamResult streamed = streamModelStep(
                     chatModel, requestPrompt, step, safeMaxSteps, isCancelled, eventSink
             );
@@ -177,8 +186,8 @@ public class GeoAgentEngine {
                     sessionId, runId, step, safeMaxSteps, resolved.modelName(),
                     streamed.firstTokenMs(), llmLatencyMs, promptTokens, completionTokens, totalTokens);
 
+            // 分支 A：这一步模型没调任何工具（或已到最大步数） -> 说明模型已经得出最终回答，直接收尾返回！
             if (isFinalStep || !chatResponse.hasToolCalls()) {
-                // 若最终回答步带有原生深度思考（如 DeepSeek-R1 / Qwen3），落库并锁定本步思考卡片
                 String finalReasoning = streamed.reasoningText().trim();
                 if (!finalReasoning.isEmpty()) {
                     historyStore.appendEvent(
@@ -212,7 +221,7 @@ public class GeoAgentEngine {
                 return new GeoAgentResponse(safeFinalText, allActions);
             }
 
-            // 5. 模型决定调用工具：将本步的 reasoningContent + 调工具前判断依据合并为 THINKING 事件落库并通知前端收拢
+            // 分支 B：这一步模型决定调用工具！把这一步的思考与判断依据存为 THINKING 事件，再执行工具
             String stepThought = buildCombinedThought(streamed.reasoningText(), streamed.contentText());
             if (!stepThought.isEmpty()) {
                 historyStore.appendEvent(
@@ -299,9 +308,13 @@ public class GeoAgentEngine {
     }
 
     /**
-     * 使用 ChatModel.stream() + Spring AI MessageAggregator 执行单步流式推理。
-     * 注意避坑：MessageAggregator 合并 metadata 时使用的是 Map.putAll，最后一个空 chunk 会把
-     * reasoningContent 覆盖成空串，因此必须在每个 chunk 到达时自行累加 reasoningBuf 并实时推流！
+     * 单步流式调用大模型：一边把收到的文字碎片实时推给前端，一边把所有碎片拼成一个完整的 ChatResponse 返回。
+     *
+     * 为什么这里要用 AtomicLong 和 AtomicReference？（不是队列！只是装 1 个值的“单格盒子”）
+     * - Java 语法规定：Lambda 回调里引用的外部局部变量必须是 final（不能直接重新赋值，如 resp = x 会编译报错）；
+     * - 所以用 AtomicReference<ChatResponse> 当一个单格储物盒：流结束时调 aggregatedBox.set(完整响应) 塞进去，
+     *   流跑完后在外面调 aggregatedBox.get() 取出来；
+     * - 同理，firstTokenMs 初始放 -1，收到第 1 个字时用 compareAndSet(-1, 耗时) 记录“首字延迟”，后面的字再来就不会改写它了。
      */
     private StepStreamResult streamModelStep(
             ChatModel chatModel,
@@ -312,11 +325,15 @@ public class GeoAgentEngine {
             Consumer<AgentEvent> eventSink
     ) {
         long startNs = System.nanoTime();
+        // 单格数字盒：记录收到第 1 个字花了几毫秒（-1 表示还没收到第 1 个字）
         AtomicLong firstTokenMs = new AtomicLong(-1L);
-        AtomicReference<ChatResponse> aggregatedRef = new AtomicReference<>();
+        // 单格对象盒：用来接住流结束时 MessageAggregator 拼好的完整 ChatResponse（含完整 toolCalls）
+        AtomicReference<ChatResponse> aggregatedBox = new AtomicReference<>();
+
         StringBuilder reasoningBuf = new StringBuilder();
         StringBuilder contentBuf = new StringBuilder();
 
+        // 分拣器：如果本地模型在正文里夹带了 <think>...</think>，自动把里面的字拨给思考框，外面的字拨给正文框
         ThinkTagSplitter tagSplitter = new ThinkTagSplitter(
                 thinkChunk -> {
                     reasoningBuf.append(thinkChunk);
@@ -328,15 +345,20 @@ public class GeoAgentEngine {
                 }
         );
 
+        // MessageAggregator 是 Spring AI 自带的聚合器：
+        // - 每个分片流过时，触发下面的 doOnNext（我们用来实时往前端推打字机效果）；
+        // - 所有分片流完时，它会把碎片拼成 1 个完整的 ChatResponse 塞进 aggregatedBox::set 里。
+        // 注意避坑：MessageAggregator 内部用 Map.putAll 合并 metadata，最后一个空分片会把 reasoningContent 覆盖成 ""，
+        // 所以我们必须在 doOnNext 里自己用 reasoningBuf 把每一片的 reasoningContent 攒起来！
         new MessageAggregator()
-                .aggregate(chatModel.stream(requestPrompt), aggregatedRef::set)
+                .aggregate(chatModel.stream(requestPrompt), aggregatedBox::set)
                 .doOnNext(chunk -> {
                     if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
                         return;
                     }
                     AssistantMessage out = chunk.getResult().getOutput();
 
-                    // 1. 提取 OpenAI 兼容协议的原生 reasoning_content（DeepSeek-R1 / Qwen3 / SiliconFlow / GLM）
+                    // 通道 1：云端推理模型（DeepSeek-R1 / Qwen3 / GLM）单独放在 metadata 里的 reasoningContent
                     Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
                     String rc = rcObj != null ? rcObj.toString() : "";
                     if (!rc.isEmpty()) {
@@ -345,21 +367,23 @@ public class GeoAgentEngine {
                         emit(eventSink, AgentEvent.thinkingDelta(step, maxSteps, rc));
                     }
 
-                    // 2. 提取正文 delta（同时自动剥离本地 Ollama 等模型可能内嵌的 <think>...</think> 标签）
+                    // 通道 2：普通正文增量（交给 ThinkTagSplitter 自动防备内嵌 <think> 标签）
                     String textDelta = out.getText();
                     if (textDelta != null && !textDelta.isEmpty()) {
                         markFirstToken(startNs, firstTokenMs);
                         tagSplitter.accept(textDelta);
                     }
                 })
+                // 如果用户中途关了网页（isCancelled=true），立刻掐断上游大模型流，停止继续烧 Token
                 .takeUntil(chunk -> isCancelled.getAsBoolean())
+                // 在当前虚拟线程里等待这一步的流接收完毕（虚拟线程 block 成本极低，不会卡死 Tomcat 线程池）
                 .blockLast();
 
         tagSplitter.flush();
         long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
         long ttft = firstTokenMs.get() >= 0 ? firstTokenMs.get() : totalMs;
         return new StepStreamResult(
-                aggregatedRef.get(),
+                aggregatedBox.get(),
                 reasoningBuf.toString(),
                 contentBuf.toString(),
                 ttft,
@@ -367,12 +391,16 @@ public class GeoAgentEngine {
         );
     }
 
+    /** 只在收到第 1 个有效 token 的瞬间掐一次表，记录首字延迟（TTFT） */
     private void markFirstToken(long startNs, AtomicLong firstTokenMs) {
         if (firstTokenMs.get() < 0) {
             firstTokenMs.compareAndSet(-1L, (System.nanoTime() - startNs) / 1_000_000L);
         }
     }
 
+    /**
+     * 当某一步既有原生推理（reasoning），又有调工具前写的 1~2 句行动说明（preToolContent）时，拼成一段完整思考。
+     */
     private String buildCombinedThought(String reasoning, String preToolContent) {
         String r = reasoning != null ? reasoning.trim() : "";
         String c = preToolContent != null ? preToolContent.trim() : "";
@@ -380,83 +408,6 @@ public class GeoAgentEngine {
             return r + "\n\n【行动决策】" + c;
         }
         return !r.isEmpty() ? r : c;
-    }
-
-    /**
-     * 流式剥离 <think>...</think> 标签的小状态机（兼容标签被拆成多个 chunk 的边界情况）。
-     */
-    private static final class ThinkTagSplitter {
-        private static final String OPEN_TAG = "<think>";
-        private static final String CLOSE_TAG = "</think>";
-
-        private final Consumer<String> onThinking;
-        private final Consumer<String> onContent;
-        private final StringBuilder pending = new StringBuilder();
-        private boolean inThink = false;
-
-        ThinkTagSplitter(Consumer<String> onThinking, Consumer<String> onContent) {
-            this.onThinking = onThinking;
-            this.onContent = onContent;
-        }
-
-        void accept(String chunk) {
-            pending.append(chunk);
-            drain(false);
-        }
-
-        void flush() {
-            drain(true);
-        }
-
-        private void drain(boolean forceFlush) {
-            while (!pending.isEmpty()) {
-                String targetTag = inThink ? CLOSE_TAG : OPEN_TAG;
-                int idx = pending.indexOf(targetTag);
-                if (idx >= 0) {
-                    if (idx > 0) {
-                        emitCurrent(pending.substring(0, idx));
-                    }
-                    pending.delete(0, idx + targetTag.length());
-                    inThink = !inThink;
-                    continue;
-                }
-
-                if (forceFlush) {
-                    emitCurrent(pending.toString());
-                    pending.setLength(0);
-                    return;
-                }
-
-                int keep = trailingPrefixLen(pending, targetTag);
-                int emitLen = pending.length() - keep;
-                if (emitLen > 0) {
-                    emitCurrent(pending.substring(0, emitLen));
-                    pending.delete(0, emitLen);
-                }
-                return;
-            }
-        }
-
-        private void emitCurrent(String s) {
-            if (!s.isEmpty()) {
-                if (inThink) {
-                    onThinking.accept(s);
-                } else {
-                    onContent.accept(s);
-                }
-            }
-        }
-
-        private int trailingPrefixLen(StringBuilder buf, String tag) {
-            int maxCheck = Math.min(buf.length(), tag.length() - 1);
-            for (int len = maxCheck; len >= 1; len--) {
-                String tail = buf.substring(buf.length() - len);
-                if (tag.startsWith(tail)) {
-                    return len;
-                }
-            }
-            return 0;
-        }
     }
 
     /**
