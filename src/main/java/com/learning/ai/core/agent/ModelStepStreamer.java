@@ -1,6 +1,8 @@
 package com.learning.ai.core.agent;
 
 import com.learning.ai.core.model.AgentEvent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -18,6 +20,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * {@code MessageAggregator} 和 {@code ThinkTagSplitter} 等底层流处理细节。
  */
 final class ModelStepStreamer {
+
+    private static final Logger log = LoggerFactory.getLogger(ModelStepStreamer.class);
 
     /**
      * 单步大模型流式推理完成后的结构化结果包。
@@ -86,38 +90,65 @@ final class ModelStepStreamer {
                 }
         );
 
-        // 注意避坑：MessageAggregator 用 Map.putAll 合并 metadata，最后一个空 chunk 会覆盖掉 reasoningContent，
+        // 注意避坑 1：MessageAggregator 用 Map.putAll 合并 metadata，最后一个空 chunk 会覆盖掉 reasoningContent，
         // 所以必须在 doOnNext 里逐片把 reasoningContent 累加到 reasoningBuf 中。
-        new MessageAggregator()
-                .aggregate(chatModel.stream(requestPrompt), aggregatedBox::set)
-                .doOnNext(chunk -> {
-                    if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
-                        return;
-                    }
-                    AssistantMessage out = chunk.getResult().getOutput();
+        // 注意避坑 2：Spring AI 1.1.2 的 OpenAiStreamFunctionCallingHelper 在模型单分片并发返回 >1 个 tool_call 时
+        // 会抛 IllegalStateException("Currently only one tool call is supported per message!")；
+        // 一旦命中该流式聚合限制，自动无缝降级到本步同步 chatModel.call()，确保并发多工具调用 100% 不丢不卡！
+        ChatResponse response;
+        try {
+            new MessageAggregator()
+                    .aggregate(chatModel.stream(requestPrompt), aggregatedBox::set)
+                    .doOnNext(chunk -> {
+                        if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
+                            return;
+                        }
+                        AssistantMessage out = chunk.getResult().getOutput();
 
-                    Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
-                    String rc = rcObj != null ? rcObj.toString() : "";
-                    if (!rc.isEmpty()) {
-                        markFirstToken(startNs, firstTokenMs);
-                        reasoningBuf.append(rc);
-                        ctx.emit(AgentEvent.thinkingDelta(step, ctx.maxSteps(), rc));
-                    }
+                        Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
+                        String rc = rcObj != null ? rcObj.toString() : "";
+                        if (!rc.isEmpty()) {
+                            markFirstToken(startNs, firstTokenMs);
+                            reasoningBuf.append(rc);
+                            ctx.emit(AgentEvent.thinkingDelta(step, ctx.maxSteps(), rc));
+                        }
 
-                    String textDelta = out.getText();
-                    if (textDelta != null && !textDelta.isEmpty()) {
-                        markFirstToken(startNs, firstTokenMs);
-                        tagSplitter.accept(textDelta);
-                    }
-                })
-                .takeUntil(chunk -> ctx.isCancelled())
-                .blockLast();
+                        String textDelta = out.getText();
+                        if (textDelta != null && !textDelta.isEmpty()) {
+                            markFirstToken(startNs, firstTokenMs);
+                            tagSplitter.accept(textDelta);
+                        }
+                    })
+                    .takeUntil(chunk -> ctx.isCancelled())
+                    .blockLast();
 
-        tagSplitter.flush();
+            tagSplitter.flush();
+            response = aggregatedBox.get();
+        } catch (RuntimeException streamEx) {
+            if (ctx.isCancelled()) {
+                throw streamEx;
+            }
+            log.warn("[Streamer] session={} runId={} step={} 流式聚合遇到多工具分片限制 ({})，自动无缝降级为同步 call()",
+                    ctx.sessionId(), ctx.runId(), step, streamEx.getMessage());
+            reasoningBuf.setLength(0);
+            contentBuf.setLength(0);
+            response = chatModel.call(requestPrompt);
+            if (response != null && response.getResult() != null && response.getResult().getOutput() != null) {
+                AssistantMessage out = response.getResult().getOutput();
+                Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
+                if (rcObj != null && !rcObj.toString().isEmpty()) {
+                    reasoningBuf.append(rcObj);
+                }
+                if (out.getText() != null && !out.getText().isEmpty()) {
+                    ThinkTagSplitter fallbackSplitter = new ThinkTagSplitter(reasoningBuf::append, contentBuf::append);
+                    fallbackSplitter.accept(out.getText());
+                    fallbackSplitter.flush();
+                }
+            }
+        }
 
         long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
         long ttft = firstTokenMs.get() >= 0 ? firstTokenMs.get() : totalMs;
-        ChatResponse response = aggregatedBox.get();
 
         Usage usage = (response != null && response.getMetadata() != null)
                 ? response.getMetadata().getUsage()

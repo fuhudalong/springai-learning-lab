@@ -1,5 +1,6 @@
 package com.learning.ai.core.agent;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.model.MapAction;
 import com.learning.ai.core.tool.GeoAgentTools;
@@ -31,6 +32,7 @@ import java.util.Map;
 final class ToolStepExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(ToolStepExecutor.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final ContextProjector contextProjector;
 
@@ -92,7 +94,9 @@ final class ToolStepExecutor {
                     String safeJsonArgs = (tc.arguments() == null || tc.arguments().isBlank())
                             ? "{}"
                             : tc.arguments();
-                    String rawResult = callback.call(safeJsonArgs);
+                    // Spring AI 默认会把 String 返回值再做一次 JSON 序列化（套上双引号并转义 \n，如 "\"结果\\n...\""），
+                    // 这里自动剥离外层多余 JSON 引号，既让前端轨迹可读，也防止 DeepSeek-V3 模仿转义字符串幻觉出假工具结果！
+                    String rawResult = unwrapJsonString(callback.call(safeJsonArgs));
                     String truncated = contextProjector.truncateToolOutput(rawResult);
                     responseForModel = truncated;
                     summaryForHistory = toolName + ": " + truncated;
@@ -115,9 +119,31 @@ final class ToolStepExecutor {
             responses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, responseForModel));
         }
 
+        // 构造回喂给下一步大模型的历史消息：工具调用步的 AssistantMessage 保持 content=""、只保留纯净 toolCalls，
+        // 严格对齐 DeepSeek-V3 / Qwen / OpenAI 的 Function Calling 训练分布，防止多步循环中途退化成纯文本伪造 JSON！
+        AssistantMessage cleanToolCallTurn = AssistantMessage.builder()
+                .content("")
+                .toolCalls(toolCalls)
+                .build();
+
         List<Message> nextHistory = new ArrayList<>(currentPrompt.getInstructions());
-        nextHistory.add(assistantMessage);
+        nextHistory.add(cleanToolCallTurn);
         nextHistory.add(ToolResponseMessage.builder().responses(responses).build());
         return nextHistory;
+    }
+
+    private static String unwrapJsonString(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            try {
+                return JSON.readValue(trimmed, String.class);
+            } catch (Exception ignored) {
+                // 非标准 JSON 字符串则原样保留
+            }
+        }
+        return raw;
     }
 }
