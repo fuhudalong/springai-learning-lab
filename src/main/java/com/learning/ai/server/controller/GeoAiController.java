@@ -42,7 +42,8 @@ public class GeoAiController {
                     .body(Map.of("message", "当前会话正在执行任务，请等待本轮完成后再发送。"));
         }
 
-        SseEmitter emitter = new SseEmitter(120_000L);
+        // 放宽 SSE 超时至 10 分钟，避免深度思考模型（如 Qwen3 / DeepSeek-R1）复杂多步推理超 2 分钟被误杀
+        SseEmitter emitter = new SseEmitter(600_000L);
         // 浏览器关闭、超时或连接出错时，立刻标记取消标志，通知引擎下一轮刹车
         emitter.onCompletion(() -> agentRunService.cancel(handle));
         emitter.onTimeout(() -> agentRunService.cancel(handle));
