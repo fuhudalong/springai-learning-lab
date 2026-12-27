@@ -1,22 +1,25 @@
 package com.learning.ai.core.agent;
 
+import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.model.AgentEvent;
 import com.learning.ai.core.model.GeoAgentResponse;
 import com.learning.ai.core.model.MapAction;
+import com.learning.ai.core.protocol.HistoryEntry;
+import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ModelProvider;
 import com.learning.ai.core.protocol.ModelRole;
 import com.learning.ai.core.protocol.ResolvedModel;
+import com.learning.ai.core.protocol.RunStatus;
 import com.learning.ai.core.scene.SceneState;
 import com.learning.ai.core.tool.GeoAgentTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
+import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -33,12 +36,13 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * 显式 GeoAI Agent 核心循环引擎（对标 ba/core/runtime/loop.py）。
+ * 显式 GeoAI Agent 核心循环引擎（纯 Java 核心层，对标 ba/core/runtime/loop.py）。
  *
- * 严格依赖倒置边界：
+ * 边界铁律（由 ArchitectureTest 守门）：
  * - 不加 @Component（由 host.config.AiClientConfig 通过 @Bean 装配）；
- * - 不依赖 host.* / server.* / spring-web / jakarta.persistence；
- * - 仅依赖 core.protocol 下的 ModelProvider 与 HistoryStore SPI 接口。
+ * - 不依赖 host.*、server.*、jakarta.persistence、spring-web；
+ * - 所有外部能力通过 core.protocol.{ModelProvider, HistoryStore} SPI 倒置注入；
+ * - 单一历史真相：只通过 HistoryStore + ContextProjector 读写上下文，不再依赖 ChatMemory。
  */
 public class GeoAgentEngine {
 
@@ -47,30 +51,36 @@ public class GeoAgentEngine {
     public static final int DEFAULT_MAX_STEPS = 6;
 
     private static final String SYSTEM_PROMPT = """
-            你是一个三维 GIS（CesiumJS）多工具智能助手。
-            你拥有一组地图操作、场景查询与空间计算工具，可以根据用户需求**自主决定不调用、调用 1 次或连续调用多个工具**：
-            1. 用户要求去某地、标多个点、两点连线、画多边形、清空或复位视角时，直接调用对应工具完成每一步操作。
-            2. 当用户想修改或删除已有图形（例如“把刚才那条线改成红色”“删掉故宫那个点”）时，先调用 getScene() 查看已有实体的 entityId，再用 updateEntity / removeEntity 精准操作，不要粗暴 clearMarkers。
-            3. 涉及“计算两点距离”时，必须调用 calculateDistanceKm 工具拿到精确结果，不要心算猜测。
-            4. 如果用户要求画跨城连线并看清全貌，可以先 addMarker 标起点和终点，再 drawLine 连线，最后 flyTo 到两地中点（跨省约 1500000~2500000 米，同城约 15000~50000 米）。
-            5. 所有坐标请使用 WGS84 经纬度。如果只是普通聊天或问答，可以不调用任何工具直接回复。
-            6. 当用户想调整地图配色/氛围/画区域时，使用 updateBasemapStyle、setEnvironment、drawPolygon 工具完成。
-            7. 工具执行完毕后，用简洁清晰的中文总结你执行了哪些操作以及计算结果。
+            你是 GeoAI 三维地图智能体，能够自主思考并分步调用地图工具完成用户的空间任务。
+            工作原则：
+            1. 系统已在下方自动注入【当前地球实时状态摘要】（含 entityId、底图风格、环境与镜头），修改或删除已有要素时请优先使用其中的 entityId；必要时也可调用 getScene 重新确认。
+            2. 如果只是普通问答、地理科普或闲聊，直接用简洁中文回答，不要调用任何工具。
+            3. 如果涉及查看地点、标绘点/线/面、修改颜色/删除要素、算距离、切换底图风格或昼夜/天气氛围，请按需要依次调用相应工具：
+               - 标记/飞往地点：flyTo / addMarker
+               - 画线 / 画面 / 算距离：drawLine / drawPolygon / calculateDistanceKm
+               - 精准改色、改名或删除单个要素：updateEntity / removeEntity（需传 entityId）
+               - 改变底图配色风格（暗黑/夜景/蓝图/复古/默认）：updateBasemapStyle
+               - 改变太阳光照、昼夜时间、大气雾效：setEnvironment
+            4. 同一任务可以连续调用多个工具；每次工具调用参数必须是严格合法的双引号 JSON。
+            5. 全部工具执行完毕后，给用户一句清晰简洁的中文总结。
             """;
 
     private final ModelProvider modelProvider;
-    private final ChatMemory chatMemory;
     private final HistoryStore historyStore;
+    private final ContextProjector contextProjector;
+    private final List<Object> externalTools;
     private final ToolCallingManager toolCallingManager;
 
     public GeoAgentEngine(
             ModelProvider modelProvider,
-            ChatMemory chatMemory,
-            HistoryStore historyStore
+            HistoryStore historyStore,
+            ContextProjector contextProjector,
+            List<Object> externalTools
     ) {
         this.modelProvider = modelProvider;
-        this.chatMemory = chatMemory;
         this.historyStore = historyStore;
+        this.contextProjector = contextProjector != null ? contextProjector : new ContextProjector();
+        this.externalTools = externalTools != null ? List.copyOf(externalTools) : List.of();
         this.toolCallingManager = ToolCallingManager.builder().build();
     }
 
@@ -82,33 +92,34 @@ public class GeoAgentEngine {
             BooleanSupplier isCancelled,
             Consumer<AgentEvent> eventSink
     ) {
-        int safeMaxSteps = (maxSteps > 0) ? maxSteps : DEFAULT_MAX_STEPS;
+        int safeMaxSteps = Math.max(1, Math.min(maxSteps, 12));
 
-        // 1. 落库用户消息，并从 HistoryStore 重放出当前最新地球场景（SceneState）
-        historyStore.appendEvent(sessionId, runId, "running", "USER_MESSAGE", userInput, null);
-        SceneState currentScene = historyStore.rebuildSceneState(sessionId);
+        // 1. 先从唯一真相源（agent_history）加载历史与重放场景，再追加本轮 USER_MESSAGE
+        List<HistoryEntry> priorHistory = historyStore.loadHistory(sessionId);
+        SceneState sceneState = historyStore.rebuildSceneState(sessionId);
+        historyStore.appendEvent(
+                sessionId, runId, RunStatus.RUNNING, HistoryEventType.USER_MESSAGE, userInput, Map.of()
+        );
 
-        GeoAgentTools tools = new GeoAgentTools(currentScene);
+        // 2. 合并每请求内存地图原语（GeoAgentTools）+ 外部注入的宿主工具（如未来的 geocode / PostGIS）
+        GeoAgentTools geoTools = new GeoAgentTools(sceneState);
+        List<Object> allTools = new ArrayList<>();
+        allTools.add(geoTools);
+        allTools.addAll(externalTools);
 
         ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
-                .toolCallbacks(ToolCallbacks.from(tools))
+                .toolCallbacks(ToolCallbacks.from(allTools.toArray()))
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        // 2. 组装初始上下文：System Prompt + 会话历史 + 当前用户输入
-        List<Message> messages = new ArrayList<>();
-        messages.add(new SystemMessage(SYSTEM_PROMPT));
-        List<Message> history = chatMemory.get(sessionId);
-        if (history != null && !history.isEmpty()) {
-            messages.addAll(history);
-        }
-        UserMessage currentUserMessage = new UserMessage(userInput);
-        messages.add(currentUserMessage);
+        // 3. 通过 ContextProjector 投影初始上下文（SystemPrompt + SceneState 摘要 + 最近 K 轮 + 本轮输入）
+        List<Message> messages = contextProjector.project(SYSTEM_PROMPT, priorHistory, sceneState, userInput);
 
         ResolvedModel resolved = modelProvider.resolve(ModelRole.SMART);
         ChatModel chatModel = resolved.chatModel();
-        log.info("[Agent] session={} runId={} using endpoint={} ({})",
-                sessionId, runId, resolved.endpointId(), resolved.modelName());
+        log.info("[Agent] session={} runId={} using endpoint={} ({}) historyCount={} sceneEntities={}",
+                sessionId, runId, resolved.endpointId(), resolved.modelName(),
+                priorHistory.size(), sceneState.getEntities().size());
 
         Prompt prompt = new Prompt(messages, chatOptions);
 
@@ -116,7 +127,7 @@ public class GeoAgentEngine {
         while (step < safeMaxSteps) {
             if (isCancelled.getAsBoolean()) {
                 log.info("[Agent] session={} runId={} cancelled before step {}", sessionId, runId, step + 1);
-                return new GeoAgentResponse("任务已取消。", tools.getActions());
+                return new GeoAgentResponse("任务已取消。", geoTools.getActions());
             }
             step++;
             boolean isFinalStep = (step == safeMaxSteps);
@@ -132,26 +143,46 @@ public class GeoAgentEngine {
                 requestPrompt = new Prompt(wrapUpMessages, noToolOptions);
             }
 
+            long llmStartNs = System.nanoTime();
             ChatResponse chatResponse = chatModel.call(requestPrompt);
+            long llmLatencyMs = (System.nanoTime() - llmStartNs) / 1_000_000L;
+            Usage usage = (chatResponse != null && chatResponse.getMetadata() != null)
+                    ? chatResponse.getMetadata().getUsage()
+                    : null;
+            int promptTokens = usage != null && usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
+            int completionTokens = usage != null && usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
+            int totalTokens = usage != null && usage.getTotalTokens() != null ? usage.getTotalTokens() : 0;
+
+            log.info("[Agent] session={} runId={} step={}/{} model={} llmLatencyMs={} tokens(in={}, out={}, total={})",
+                    sessionId, runId, step, safeMaxSteps, resolved.modelName(),
+                    llmLatencyMs, promptTokens, completionTokens, totalTokens);
 
             if (isFinalStep || !chatResponse.hasToolCalls()) {
                 String finalText = extractAssistantText(chatResponse);
-                saveTurn(sessionId, currentUserMessage, finalText);
+                String safeFinalText = finalText.isBlank() ? "已完成操作。" : finalText;
+
+                Map<String, Object> finalPayload = new LinkedHashMap<>();
+                finalPayload.put("stepsUsed", step);
+                finalPayload.put("endpointId", resolved.endpointId());
+                finalPayload.put("modelName", resolved.modelName());
+                finalPayload.put("llmLatencyMs", llmLatencyMs);
+                finalPayload.put("promptTokens", promptTokens);
+                finalPayload.put("completionTokens", completionTokens);
+                finalPayload.put("totalTokens", totalTokens);
 
                 long finalSeq = historyStore.appendEvent(
-                        sessionId, runId, "completed", "FINAL", finalText,
-                        Map.of("stepsUsed", step, "endpointId", resolved.endpointId())
+                        sessionId, runId, RunStatus.COMPLETED, HistoryEventType.FINAL, safeFinalText, finalPayload
                 );
-                List<MapAction> allActions = tools.getActions();
-                emit(eventSink, AgentEvent.finalReply(finalSeq, step, safeMaxSteps, finalText, allActions));
-                return new GeoAgentResponse(finalText, allActions);
+                List<MapAction> allActions = geoTools.getActions();
+                emit(eventSink, AgentEvent.finalReply(finalSeq, step, safeMaxSteps, safeFinalText, allActions));
+                return new GeoAgentResponse(safeFinalText, allActions);
             }
 
             AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
             List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
             for (AssistantMessage.ToolCall tc : toolCalls) {
                 historyStore.appendEvent(
-                        sessionId, runId, "running", "TOOL_CALL", tc.name(),
+                        sessionId, runId, RunStatus.RUNNING, HistoryEventType.TOOL_CALL, tc.name(),
                         Map.of("step", step, "tool", tc.name(), "args", tc.arguments() != null ? tc.arguments() : "")
                 );
                 emit(eventSink, AgentEvent.toolCall(step, safeMaxSteps, tc.name(), tc.arguments()));
@@ -159,11 +190,11 @@ public class GeoAgentEngine {
 
             if (isCancelled.getAsBoolean()) {
                 log.info("[Agent] session={} runId={} cancelled before tool execution at step {}", sessionId, runId, step);
-                return new GeoAgentResponse("任务已取消。", tools.getActions());
+                return new GeoAgentResponse("任务已取消。", geoTools.getActions());
             }
 
-            int prevActionCount = tools.getActions().size();
-            long startNs = System.nanoTime();
+            int prevActionCount = geoTools.getActions().size();
+            long toolStartNs = System.nanoTime();
             List<Message> nextConversationHistory;
             String toolSummary;
             List<MapAction> newActions;
@@ -172,10 +203,10 @@ public class GeoAgentEngine {
             // 【可自愈错误兜底】捕获工具参数解析/执行异常，构造对应 tool_call_id 的错误 ToolResponseMessage 喂回模型自愈
             try {
                 ToolExecutionResult executionResult = toolCallingManager.executeToolCalls(prompt, chatResponse);
-                nextConversationHistory = executionResult.conversationHistory();
-                List<MapAction> currentActions = tools.getActions();
+                nextConversationHistory = truncateLatestToolResponses(executionResult.conversationHistory());
+                List<MapAction> currentActions = geoTools.getActions();
                 newActions = List.copyOf(currentActions.subList(prevActionCount, currentActions.size()));
-                toolSummary = extractLatestToolResponseSummary(nextConversationHistory);
+                toolSummary = contextProjector.truncateToolOutput(extractLatestToolResponseSummary(nextConversationHistory));
             } catch (Exception ex) {
                 String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
                 log.warn("[Agent] session={} runId={} step={} 工具解析/执行异常，回传模型自愈: {}",
@@ -196,13 +227,15 @@ public class GeoAgentEngine {
                 newActions = List.of();
                 toolSummary = "[已触发自愈重调] " + errMsg;
             }
-            long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+            long durationMs = (System.nanoTime() - toolStartNs) / 1_000_000L;
 
             Map<String, Object> resultPayload = new LinkedHashMap<>();
             resultPayload.put("step", step);
             resultPayload.put("tool", toolLabel);
             resultPayload.put("durationMs", durationMs);
-            historyStore.appendEvent(sessionId, runId, "running", "TOOL_RESULT", toolSummary, resultPayload);
+            historyStore.appendEvent(
+                    sessionId, runId, RunStatus.RUNNING, HistoryEventType.TOOL_RESULT, toolSummary, resultPayload
+            );
             for (MapAction act : newActions) {
                 historyStore.appendMapAction(sessionId, runId, act);
             }
@@ -212,18 +245,43 @@ public class GeoAgentEngine {
         }
 
         String fallbackReply = "已达到最大思考步数上限（" + safeMaxSteps + " 步）。";
-        saveTurn(sessionId, currentUserMessage, fallbackReply);
         long finalSeq = historyStore.appendEvent(
-                sessionId, runId, "completed", "FINAL", fallbackReply, Map.of("stepsUsed", safeMaxSteps)
+                sessionId, runId, RunStatus.COMPLETED, HistoryEventType.FINAL, fallbackReply,
+                Map.of("stepsUsed", safeMaxSteps, "endpointId", resolved.endpointId())
         );
-        List<MapAction> allActions = tools.getActions();
+        List<MapAction> allActions = geoTools.getActions();
         emit(eventSink, AgentEvent.finalReply(finalSeq, safeMaxSteps, safeMaxSteps, fallbackReply, allActions));
         return new GeoAgentResponse(fallbackReply, allActions);
     }
 
-    private void saveTurn(String sessionId, UserMessage userMessage, String assistantText) {
-        String safeReply = (assistantText == null || assistantText.isBlank()) ? "已完成操作。" : assistantText;
-        chatMemory.add(sessionId, List.of(userMessage, new AssistantMessage(safeReply)));
+    /**
+     * 对最新一条 ToolResponseMessage 中的超长返回值执行截断，防止单步工具输出撑爆下一轮模型 Prompt。
+     */
+    private List<Message> truncateLatestToolResponses(List<Message> history) {
+        if (history == null || history.isEmpty()) {
+            return history;
+        }
+        int lastIdx = history.size() - 1;
+        Message last = history.get(lastIdx);
+        if (!(last instanceof ToolResponseMessage trm)) {
+            return history;
+        }
+        boolean modified = false;
+        List<ToolResponseMessage.ToolResponse> truncated = new ArrayList<>(trm.getResponses().size());
+        for (ToolResponseMessage.ToolResponse resp : trm.getResponses()) {
+            String raw = resp.responseData();
+            String safe = contextProjector.truncateToolOutput(raw);
+            if (raw != null && !raw.equals(safe)) {
+                modified = true;
+            }
+            truncated.add(new ToolResponseMessage.ToolResponse(resp.id(), resp.name(), safe));
+        }
+        if (!modified) {
+            return history;
+        }
+        List<Message> copy = new ArrayList<>(history);
+        copy.set(lastIdx, ToolResponseMessage.builder().responses(truncated).build());
+        return copy;
     }
 
     private String extractAssistantText(ChatResponse response) {

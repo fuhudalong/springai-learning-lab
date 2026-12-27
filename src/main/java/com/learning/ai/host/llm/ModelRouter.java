@@ -72,6 +72,19 @@ public class ModelRouter implements ModelProvider {
                 .toList();
     }
 
+    /**
+     * 查询指定角色当前实际生效的模型视图（供健康探针 / 状态栏展示，与 resolve() 路由逻辑一致）。
+     */
+    public Optional<ModelEndpointView> resolveActiveView(ModelRole role) {
+        List<ModelEndpointEntity> candidates = repository.findByRoleAndEnabledTrueOrderByIsDefaultDescPriorityAscIdAsc(role.name());
+        for (ModelEndpointEntity ep : candidates) {
+            if (isKeyReady(ep)) {
+                return Optional.of(toView(ep));
+            }
+        }
+        return Optional.empty();
+    }
+
     @Transactional
     public void upsert(ModelEndpointUpsertRequest req) {
         String id = req.id().trim();

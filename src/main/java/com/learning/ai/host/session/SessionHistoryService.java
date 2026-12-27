@@ -1,6 +1,9 @@
 package com.learning.ai.host.session;
 
+import com.learning.ai.core.protocol.HistoryEntry;
+import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.HistoryStore;
+import com.learning.ai.core.protocol.RunStatus;
 import com.learning.ai.core.scene.SceneState;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -96,12 +99,13 @@ public class SessionHistoryService implements HistoryStore {
     /**
      * 向指定会话追加一条线性事件，返回分配到的严格递增 seq。
      */
+    @Override
     @Transactional
     public long appendEvent(
             String sessionId,
             String runId,
-            String runStatus,
-            String eventType,
+            RunStatus runStatus,
+            HistoryEventType eventType,
             String content,
             Map<String, Object> payload
     ) {
@@ -110,10 +114,10 @@ public class SessionHistoryService implements HistoryStore {
         entry.setEntryId("ev-" + UUID.randomUUID().toString().substring(0, 12));
         entry.setSessionId(sessionId);
         entry.setRunId(runId);
-        entry.setRunStatus(runStatus);
+        entry.setRunStatus(runStatus != null ? runStatus.dbValue() : RunStatus.RUNNING.dbValue());
         entry.setBranchId("main");
         entry.setSeq(nextSeq);
-        entry.setEventType(eventType);
+        entry.setEventType(eventType != null ? eventType.name() : HistoryEventType.USER_MESSAGE.name());
         entry.setContent(content);
         entry.setPayloadJson(payload);
         entry.setDeprecated(false);
@@ -125,15 +129,33 @@ public class SessionHistoryService implements HistoryStore {
     /**
      * 把 MapAction 作为标准 MAP_ACTION 事件落库。
      */
+    @Override
     @Transactional
     public long appendMapAction(String sessionId, String runId, MapAction action) {
         Map<String, Object> payload = objectMapper.convertValue(action, new TypeReference<>() {});
-        return appendEvent(sessionId, runId, "running", "MAP_ACTION", action.action(), payload);
+        return appendEvent(sessionId, runId, RunStatus.RUNNING, HistoryEventType.MAP_ACTION, action.action(), payload);
+    }
+
+    /**
+     * 按 seq 升序加载指定会话的历史事件，供 ContextProjector 投影上下文（单一真相源）。
+     */
+    @Override
+    public List<HistoryEntry> loadHistory(String sessionId) {
+        return historyRepository.findBySessionIdOrderBySeqAsc(sessionId).stream()
+                .map(e -> new HistoryEntry(
+                        e.getSeq(),
+                        e.getRunId(),
+                        HistoryEventType.fromDbValue(e.getEventType()),
+                        e.getContent(),
+                        e.getPayloadJson()
+                ))
+                .toList();
     }
 
     /**
      * 重放指定会话的所有历史 MAP_ACTION 事件，重建当前的 SceneState。
      */
+    @Override
     public SceneState rebuildSceneState(String sessionId) {
         List<AgentHistoryEntity> entries = historyRepository.findBySessionIdOrderBySeqAsc(sessionId);
         return SceneState.replay(extractMapActions(entries));

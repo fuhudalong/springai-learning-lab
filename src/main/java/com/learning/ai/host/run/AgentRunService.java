@@ -57,6 +57,14 @@ public class AgentRunService {
     public GeoAgentResponse execute(
             RunHandle handle,
             String message,
+            Consumer<AgentEvent> eventSink
+    ) {
+        return execute(handle, message, GeoAgentEngine.DEFAULT_MAX_STEPS, eventSink);
+    }
+
+    public GeoAgentResponse execute(
+            RunHandle handle,
+            String message,
             int maxSteps,
             Consumer<AgentEvent> eventSink
     ) {

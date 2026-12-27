@@ -1,7 +1,6 @@
 package com.learning.ai.server.controller;
 
 import com.learning.ai.host.run.AgentRunService;
-import com.learning.ai.core.agent.GeoAgentEngine;
 import com.learning.ai.core.model.AgentEvent;
 import com.learning.ai.server.dto.ChatRequest;
 import jakarta.validation.Valid;
@@ -51,7 +50,7 @@ public class GeoAiController {
 
         Thread.startVirtualThread(() -> {
             try {
-                agentRunService.execute(handle, message, GeoAgentEngine.DEFAULT_MAX_STEPS, event -> {
+                agentRunService.execute(handle, message, event -> {
                     if (handle.cancelled().get()) {
                         throw new IllegalStateException("任务已取消（客户端断开或超时）");
                     }
