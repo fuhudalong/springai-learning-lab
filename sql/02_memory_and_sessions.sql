@@ -1,22 +1,11 @@
 -- ============================================================================
 -- 02_memory_and_sessions.sql
--- 说明：会话管理 + Spring AI 短期记忆 + Git 式追加事件日志（支持分支、回溯、地图时间倒流）
+-- 说明：会话管理 + Git 式追加事件日志（单一历史真相源，支持恢复与地图时间倒流）
+-- 注：原过渡期表 spring_ai_chat_memory 已随 ContextProjector 上线而废弃，新环境不再创建。
 -- 设计原则：全部幂等（IF NOT EXISTS），方便 Dockerfile /docker-entrypoint-initdb.d/ 与 CI/CD 重复执行。
 -- ============================================================================
 
--- 1. Spring AI 官方 JdbcChatMemoryRepository 短期记忆表
--- 注：将 conversation_id 放宽到 VARCHAR(128)，兼容自定义可读会话 ID 与 UUID。
-CREATE TABLE IF NOT EXISTS spring_ai_chat_memory (
-    conversation_id VARCHAR(128) NOT NULL,
-    content         TEXT         NOT NULL,
-    type            VARCHAR(10)  NOT NULL CHECK (type IN ('USER', 'ASSISTANT', 'SYSTEM', 'TOOL')),
-    "timestamp"     TIMESTAMP    NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS spring_ai_chat_memory_conversation_id_timestamp_idx
-    ON spring_ai_chat_memory (conversation_id, "timestamp");
-
--- 2. 多会话主表（管理侧边栏会话列表、标题、摘要与当前活跃分支）
+-- 1. 多会话主表（管理侧边栏会话列表、标题、摘要与当前活跃分支）
 CREATE TABLE IF NOT EXISTS chat_session (
     session_id    VARCHAR(128) PRIMARY KEY,
     title         VARCHAR(255) NOT NULL DEFAULT '新对话',

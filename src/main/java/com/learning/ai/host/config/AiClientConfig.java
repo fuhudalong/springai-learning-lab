@@ -4,6 +4,7 @@ import com.learning.ai.core.agent.GeoAgentEngine;
 import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ModelProvider;
+import com.learning.ai.host.tool.GeocodeTools;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -28,14 +29,15 @@ public class AiClientConfig {
 
     /**
      * 显式装配纯 Java 的 GeoAgentEngine，让 core/ 包完全不需要 @Component 扫描。
-     * 后续在 host/tool/ 新增外部 I/O 工具（如 geocode / PostGIS）时，直接在此传入 externalTools 即可。
+     * 宿主层外部 I/O 工具（如 GeocodeTools 及未来的 PostGIS 工具）统一通过 externalTools 注入。
      */
     @Bean
     public GeoAgentEngine geoAgentEngine(
             ModelProvider modelProvider,
             HistoryStore historyStore,
-            ContextProjector contextProjector
+            ContextProjector contextProjector,
+            GeocodeTools geocodeTools
     ) {
-        return new GeoAgentEngine(modelProvider, historyStore, contextProjector, List.of());
+        return new GeoAgentEngine(modelProvider, historyStore, contextProjector, List.of(geocodeTools));
     }
 }

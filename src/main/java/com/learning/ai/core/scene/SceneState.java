@@ -59,6 +59,7 @@ public class SceneState {
     }
 
     private final Map<String, SceneEntity> entities = new LinkedHashMap<>();
+    private Map<String, Object> basemapSource;
     private Map<String, Object> basemapStyle;
     private Map<String, Object> environment;
     private CameraView camera;
@@ -132,6 +133,11 @@ public class SceneState {
                     entities.remove(a.entityId());
                 }
             }
+            case "SWITCH_BASEMAP" -> {
+                if (a.style() != null) {
+                    this.basemapSource = new LinkedHashMap<>(a.style());
+                }
+            }
             case "UPDATE_STYLE" -> {
                 if (a.style() != null) {
                     this.basemapStyle = new LinkedHashMap<>(a.style());
@@ -162,6 +168,10 @@ public class SceneState {
         return Map.copyOf(entities);
     }
 
+    public Map<String, Object> getBasemapSource() {
+        return basemapSource;
+    }
+
     public Map<String, Object> getBasemapStyle() {
         return basemapStyle;
     }
@@ -180,6 +190,13 @@ public class SceneState {
     public List<MapAction> toReplayActions() {
         List<MapAction> replay = new ArrayList<>();
         replay.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null, null));
+
+        // 先恢复底图瓦片源，再叠加滤镜（因为切换瓦片图层会新建 ImageryLayer）
+        if (basemapSource != null) {
+            replay.add(new MapAction("SWITCH_BASEMAP", null, null, null, null, null, null, null, basemapSource));
+        } else {
+            replay.add(new MapAction("SWITCH_BASEMAP", null, null, null, null, "default", null, null, Map.of("provider", "default")));
+        }
 
         if (basemapStyle != null) {
             replay.add(new MapAction("UPDATE_STYLE", null, null, null, null, null, null, null, basemapStyle));
@@ -225,6 +242,9 @@ public class SceneState {
                 sb.append(" | coord=(").append(e.getLng()).append(", ").append(e.getLat()).append(")");
             }
             sb.append("\n");
+        }
+        if (basemapSource != null) {
+            sb.append("当前底图源：").append(basemapSource).append("\n");
         }
         if (basemapStyle != null) {
             sb.append("当前底图风格：").append(basemapStyle).append("\n");

@@ -55,11 +55,13 @@ public class GeoAgentEngine {
             工作原则：
             1. 系统已在下方自动注入【当前地球实时状态摘要】（含 entityId、底图风格、环境与镜头），修改或删除已有要素时请优先使用其中的 entityId；必要时也可调用 getScene 重新确认。
             2. 如果只是普通问答、地理科普或闲聊，直接用简洁中文回答，不要调用任何工具。
-            3. 如果涉及查看地点、标绘点/线/面、修改颜色/删除要素、算距离、切换底图风格或昼夜/天气氛围，请按需要依次调用相应工具：
+            3. 如果涉及查看地点、标绘点/线/面、修改颜色/删除要素、算距离、切换底图瓦片/配色风格或昼夜氛围，请按需要依次调用相应工具：
+               - 查询地名/景点/建筑的精确经纬度：优先调用 geocode 获取真实 WGS84 坐标，不要凭记忆瞎猜
                - 标记/飞往地点：flyTo / addMarker
                - 画线 / 画面 / 算距离：drawLine / drawPolygon / calculateDistanceKm
                - 精准改色、改名或删除单个要素：updateEntity / removeEntity（需传 entityId）
-               - 改变底图配色风格（暗黑/夜景/蓝图/复古/默认）：updateBasemapStyle
+               - 更换底图数据源（高德影像/高德电子路网/OSM/Carto暗黑/ArcGIS卫星/天地图/自定义 XYZ 瓦片 URL）：switchBasemap
+               - 改变底图滤镜配色（暗黑/夜景/蓝图/复古/默认）：updateBasemapStyle
                - 改变太阳光照、昼夜时间、大气雾效：setEnvironment
             4. 同一任务可以连续调用多个工具；每次工具调用参数必须是严格合法的双引号 JSON。
             5. 全部工具执行完毕后，给用户一句清晰简洁的中文总结。

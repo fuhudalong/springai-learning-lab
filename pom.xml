@@ -56,7 +56,7 @@
             <artifactId>spring-ai-starter-model-openai</artifactId>
         </dependency>
 
-        <!-- PostgreSQL 驱动 + Spring Data JPA + Spring Boot JDBC + Spring AI JDBC 记忆仓储 -->
+        <!-- PostgreSQL 驱动 + Spring Data JPA + Spring Boot JDBC（已下线旧的 spring-ai-chat-memory-jdbc，统一由 agent_history 单一真相管理） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-jpa</artifactId>
@@ -69,10 +69,6 @@
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-starter-model-chat-memory-repository-jdbc</artifactId>
         </dependency>
 
         <!-- 后续扩展 RAG 时按需取消注释 -->

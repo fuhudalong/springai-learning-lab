@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -21,6 +22,16 @@ import java.util.UUID;
 public class GeoAgentTools {
 
     private static final double EARTH_RADIUS_KM = 6371.0088;
+    private static final Set<String> SUPPORTED_BASEMAPS = Set.of(
+            "default",
+            "amap_satellite",
+            "amap_road",
+            "osm",
+            "carto_dark",
+            "arcgis_satellite",
+            "tianditu",
+            "custom"
+    );
 
     private final SceneState sceneState;
     private final List<MapAction> actions = new ArrayList<>();
@@ -231,6 +242,47 @@ public class GeoAgentTools {
         double km = EARTH_RADIUS_KM * c;
 
         return String.format("两点间球面直线距离约为 %.2f 公里（%.0f 米）。", km, km * 1000);
+    }
+
+    @Tool(description = """
+            切换三维地球的底图瓦片数据源（包括内置底图和自定义 XYZ 瓦片服务 URL）。
+            provider 可选值：
+            - default / amap_satellite：高德卫星影像 + 中文路网注记（免 Key 极速）
+            - amap_road：高德电子街道地图（白底中文路网）
+            - osm：OpenStreetMap 全球开源地图（标准 WGS84 无偏移）
+            - carto_dark：CartoDB Dark Matter 暗黑极客矢量底图（标准 WGS84 无偏移）
+            - arcgis_satellite：Esri World Imagery 全球高清卫星影像（标准 WGS84 无偏移）
+            - tianditu：天地图官方影像（标准 CGCS2000/WGS84）
+            - custom：加载自定义 XYZ 瓦片 URL（此时 customTileUrl 必须传合法的 http/https 模板地址，且包含 {z}、{x}、{y}）
+            """)
+    public String switchBasemap(
+            @ToolParam(description = "底图源标识：default、amap_satellite、amap_road、osm、carto_dark、arcgis_satellite、tianditu、custom") String provider,
+            @ToolParam(description = "仅当 provider=custom 时必填，例如 https://tile.openstreetmap.org/{z}/{x}/{y}.png；非 custom 时传空字符串") String customTileUrl
+    ) {
+        String safeProvider = (provider == null || provider.isBlank()) ? "default" : provider.trim().toLowerCase();
+        if (!SUPPORTED_BASEMAPS.contains(safeProvider)) {
+            return "不支持的底图类型 provider=" + safeProvider + "，可选值为：" + SUPPORTED_BASEMAPS;
+        }
+
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("provider", safeProvider);
+
+        if ("custom".equals(safeProvider)) {
+            if (customTileUrl == null || customTileUrl.isBlank()) {
+                return "provider=custom 时，customTileUrl 不能为空，请提供包含 {z}/{x}/{y} 的 http(s) 瓦片模板地址。";
+            }
+            String url = customTileUrl.trim();
+            if (!(url.startsWith("http://") || url.startsWith("https://"))) {
+                return "自定义底图 URL 必须以 http:// 或 https:// 开头。";
+            }
+            if (!url.contains("{z}") || !url.contains("{x}") || !url.contains("{y}")) {
+                return "自定义底图 URL 必须是标准 XYZ 模板，需同时包含 {z}、{x}、{y} 占位符，当前值：" + url;
+            }
+            spec.put("customUrl", url);
+        }
+
+        recordAction(new MapAction("SWITCH_BASEMAP", null, null, null, null, safeProvider, null, null, spec));
+        return "已切换地球底图源：" + spec;
     }
 
     @Tool(description = "动态调整底图配图风格与滤镜（亮度/对比度/饱和度/色相/伽马）。theme 可选 default、dark、night、blueprint、vintage")
