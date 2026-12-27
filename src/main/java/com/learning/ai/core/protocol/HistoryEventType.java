@@ -5,6 +5,7 @@ package com.learning.ai.core.protocol;
  */
 public enum HistoryEventType {
     USER_MESSAGE,
+    THINKING,
     TOOL_CALL,
     TOOL_RESULT,
     MAP_ACTION,
