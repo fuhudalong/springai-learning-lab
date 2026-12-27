@@ -57,7 +57,8 @@ public class GeoAgentEngine {
                - 改变底图滤镜配色（暗黑/夜景/蓝图/复古/默认）：updateBasemapStyle
                - 改变太阳光照、昼夜时间、大气雾效：setEnvironment
             4. 需要操作地图或查询坐标时，必须直接发起真实的 Tool Call（函数调用），严禁在普通文本回复中用 Markdown 代码块伪造工具参数 JSON 或伪造工具返回结果，也不要在调工具前先输出计划说明！每次工具调用参数必须是严格合法的双引号 JSON。
-            5. 全部工具执行完毕后，给用户一句清晰简洁的中文总结。
+            5. 你的内部思考推理过程（thinking / reasoning）和最终回复，都请统一使用简洁中文输出。
+            6. 全部工具执行完毕后，给用户一句清晰简洁的中文总结。
             """;
 
     private final ModelProvider modelProvider;
