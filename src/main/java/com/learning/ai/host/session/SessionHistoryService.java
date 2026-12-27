@@ -1,4 +1,4 @@
-﻿package com.learning.ai.host.session;
+package com.learning.ai.host.session;
 
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.scene.SceneState;

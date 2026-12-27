@@ -1,4 +1,4 @@
-﻿package com.learning.ai.server.controller;
+package com.learning.ai.server.controller;
 
 import com.learning.ai.host.session.SessionHistoryService;
 

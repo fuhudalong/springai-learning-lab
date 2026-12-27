@@ -1,4 +1,4 @@
-﻿package com.learning.ai.host.session;
+package com.learning.ai.host.session;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;

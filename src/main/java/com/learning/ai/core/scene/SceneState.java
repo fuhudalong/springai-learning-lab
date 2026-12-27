@@ -1,4 +1,4 @@
-﻿package com.learning.ai.core.scene;
+package com.learning.ai.core.scene;
 
 import com.learning.ai.core.model.MapAction;
 

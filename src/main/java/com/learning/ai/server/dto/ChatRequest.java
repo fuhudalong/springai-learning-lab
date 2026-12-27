@@ -1,4 +1,4 @@
-﻿package com.learning.ai.server.dto;
+package com.learning.ai.server.dto;
 
 import jakarta.validation.constraints.NotBlank;
 
