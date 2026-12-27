@@ -3,49 +3,39 @@ package com.learning.ai.core.agent;
 import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.model.AgentEvent;
 import com.learning.ai.core.model.GeoAgentResponse;
-import com.learning.ai.core.model.MapAction;
 import com.learning.ai.core.protocol.HistoryEntry;
-import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ModelProvider;
 import com.learning.ai.core.protocol.ModelRole;
 import com.learning.ai.core.protocol.ResolvedModel;
-import com.learning.ai.core.protocol.RunStatus;
 import com.learning.ai.core.scene.SceneState;
 import com.learning.ai.core.tool.GeoAgentTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.messages.UserMessage;
-import org.springframework.ai.chat.metadata.Usage;
 import org.springframework.ai.chat.model.ChatModel;
-import org.springframework.ai.chat.model.ChatResponse;
-import org.springframework.ai.chat.model.MessageAggregator;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
-import org.springframework.ai.model.tool.ToolCallingManager;
-import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.support.ToolCallbacks;
+import org.springframework.ai.tool.ToolCallback;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * 显式 GeoAI Agent 核心循环引擎（纯 Java 核心层，对标 ba/core/runtime/loop.py）。
+ * 显式 GeoAI Agent 核心循环引擎（纯 Java 总导演，对标 ba/core/runtime/loop.py）。
  *
- * 边界铁律（由 ArchitectureTest 守门）：
- * - 不加 @Component（由 host.config.AiClientConfig 通过 @Bean 装配）；
- * - 不依赖 host.*、server.*、jakarta.persistence、spring-web；
- * - 所有外部能力通过 core.protocol.{ModelProvider, HistoryStore} SPI 倒置注入；
- * - 支持全链路 Token 级流式推理：实时捕获原生 reasoningContent / <think> 标签 / 调工具前判断依据。
+ * <h3>职责分工（阅读地图）</h3>
+ * <ul>
+ *   <li>{@link GeoAgentEngine}（本类）：只负责最顶层的 {@code while (step < maxSteps)} 状态流转，像目录一样一眼读到底；</li>
+ *   <li>{@link ModelStepStreamer}：负责单步流式调用大模型、分离思考过程与正文打字机输出、统计首字延迟与 Token；</li>
+ *   <li>{@link ToolStepExecutor}：负责逐个执行工具调用、单工具异常自愈回传、4000 字超长输出截断；</li>
+ *   <li>{@link RunJournal}：负责成对处理“写 agent_history 数据库 + 发 SSE 事件”，并统一收口三种终态（COMPLETED / CANCELLED / FAILED）。</li>
+ * </ul>
  */
 public class GeoAgentEngine {
 
@@ -70,29 +60,12 @@ public class GeoAgentEngine {
             5. 全部工具执行完毕后，给用户一句清晰简洁的中文总结。
             """;
 
-    /**
-     * 单步流式调用大模型后的“打包返回值”：
-     *
-     * @param response       Spring AI 聚合后的完整 ChatResponse（里面包含拼好的完整 toolCalls 和 Token 用量统计）
-     * @param reasoningText  这一步收集到的深度思考文本（来自 reasoningContent 或 <think>...</think>）
-     * @param contentText    这一步收集到的普通正文文本（不含 <think> 标签）
-     * @param firstTokenMs   首字延迟（TTFT：从发请求到大模型吐出第 1 个字花了多少毫秒，衡量体感响应速度）
-     * @param totalLatencyMs 本步大模型从开始到整步流结束的总耗时（毫秒）
-     */
-    private record StepStreamResult(
-            ChatResponse response,
-            String reasoningText,
-            String contentText,
-            long firstTokenMs,
-            long totalLatencyMs
-    ) {
-    }
-
     private final ModelProvider modelProvider;
     private final HistoryStore historyStore;
     private final ContextProjector contextProjector;
     private final List<Object> externalTools;
-    private final ToolCallingManager toolCallingManager;
+    private final ModelStepStreamer stepStreamer;
+    private final ToolStepExecutor toolExecutor;
 
     public GeoAgentEngine(
             ModelProvider modelProvider,
@@ -104,7 +77,8 @@ public class GeoAgentEngine {
         this.historyStore = historyStore;
         this.contextProjector = contextProjector != null ? contextProjector : new ContextProjector();
         this.externalTools = externalTools != null ? List.copyOf(externalTools) : List.of();
-        this.toolCallingManager = ToolCallingManager.builder().build();
+        this.stepStreamer = new ModelStepStreamer();
+        this.toolExecutor = new ToolStepExecutor(this.contextProjector);
     }
 
     public GeoAgentResponse run(
@@ -116,358 +90,96 @@ public class GeoAgentEngine {
             Consumer<AgentEvent> eventSink
     ) {
         int safeMaxSteps = Math.max(1, Math.min(maxSteps, 12));
+        RunContext ctx = new RunContext(sessionId, runId, safeMaxSteps, isCancelled, eventSink);
+        RunJournal journal = new RunJournal(historyStore, ctx);
 
-        // 1. 先从唯一真相源（agent_history）加载历史与重放场景，再追加本轮 USER_MESSAGE
+        // 1. 加载唯一历史真相与当前地球场景，记录本轮用户提问
         List<HistoryEntry> priorHistory = historyStore.loadHistory(sessionId);
         SceneState sceneState = historyStore.rebuildSceneState(sessionId);
-        historyStore.appendEvent(
-                sessionId, runId, RunStatus.RUNNING, HistoryEventType.USER_MESSAGE, userInput, Map.of()
-        );
+        journal.recordUserMessage(userInput);
 
-        // 2. 合并每请求内存地图原语（GeoAgentTools）+ 外部注入的宿主工具（如 GeocodeTools）
+        // 2. 组装本轮可用工具（每请求地图原语 + 宿主注入的外部工具）与初始上下文
         GeoAgentTools geoTools = new GeoAgentTools(sceneState);
         List<Object> allTools = new ArrayList<>();
         allTools.add(geoTools);
         allTools.addAll(externalTools);
 
+        ToolCallback[] callbacks = ToolCallbacks.from(allTools.toArray());
+        Map<String, ToolCallback> callbackMap = ToolStepExecutor.indexCallbacks(callbacks);
         ToolCallingChatOptions chatOptions = ToolCallingChatOptions.builder()
-                .toolCallbacks(ToolCallbacks.from(allTools.toArray()))
+                .toolCallbacks(callbacks)
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        // 3. 通过 ContextProjector 投影初始上下文
-        List<Message> messages = contextProjector.project(SYSTEM_PROMPT, priorHistory, sceneState, userInput);
-
+        List<Message> initialMessages = contextProjector.project(SYSTEM_PROMPT, priorHistory, sceneState, userInput);
         ResolvedModel resolved = modelProvider.resolve(ModelRole.SMART);
         ChatModel chatModel = resolved.chatModel();
-        log.info("[Agent] session={} runId={} using endpoint={} ({}) historyCount={} sceneEntities={}",
+        log.info("[Agent] session={} runId={} endpoint={} ({}) historyCount={} sceneEntities={}",
                 sessionId, runId, resolved.endpointId(), resolved.modelName(),
                 priorHistory.size(), sceneState.getEntities().size());
 
-        Prompt prompt = new Prompt(messages, chatOptions);
-
+        Prompt prompt = new Prompt(initialMessages, chatOptions);
         int step = 0;
-        while (step < safeMaxSteps) {
-            if (isCancelled.getAsBoolean()) {
-                log.info("[Agent] session={} runId={} cancelled before step {}", sessionId, runId, step + 1);
-                return new GeoAgentResponse("任务已取消。", geoTools.getActions());
-            }
-            step++;
-            boolean isFinalStep = (step == safeMaxSteps);
-            emit(eventSink, AgentEvent.stepStart(step, safeMaxSteps));
 
-            Prompt requestPrompt = prompt;
-            if (isFinalStep) {
-                List<Message> wrapUpMessages = new ArrayList<>(prompt.getInstructions());
-                wrapUpMessages.add(new UserMessage("已到达最大执行步数上限，请停止调用任何工具，直接用简洁中文总结当前已完成的操作与结果。"));
-                ToolCallingChatOptions noToolOptions = ToolCallingChatOptions.builder()
-                        .internalToolExecutionEnabled(false)
-                        .build();
-                requestPrompt = new Prompt(wrapUpMessages, noToolOptions);
-            }
+        // 3. 显式主循环：取消检查 -> 流式调模型 -> 判断收尾还是调工具 -> 逐个执行工具 -> 进入下一步
+        try {
+            while (step < safeMaxSteps) {
+                if (ctx.isCancelled()) {
+                    return journal.cancel(step, "before_step", geoTools.getActions());
+                }
+                step++;
+                boolean isFinalStep = (step == safeMaxSteps);
+                journal.emitStepStart(step);
 
-            // 4. 流式调用大模型（替代原先阻塞傻等的 chatModel.call）
-            StepStreamResult streamed = streamModelStep(
-                    chatModel, requestPrompt, step, safeMaxSteps, isCancelled, eventSink
-            );
-            if (isCancelled.getAsBoolean() || streamed.response() == null) {
-                log.info("[Agent] session={} runId={} cancelled during model stream at step {}", sessionId, runId, step);
-                return new GeoAgentResponse("任务已取消。", geoTools.getActions());
-            }
-
-            ChatResponse chatResponse = streamed.response();
-            long llmLatencyMs = streamed.totalLatencyMs();
-            Usage usage = chatResponse.getMetadata() != null ? chatResponse.getMetadata().getUsage() : null;
-            int promptTokens = usage != null && usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
-            int completionTokens = usage != null && usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
-            int totalTokens = usage != null && usage.getTotalTokens() != null ? usage.getTotalTokens() : 0;
-
-            log.info("[Agent] session={} runId={} step={}/{} model={} firstTokenMs={} llmLatencyMs={} tokens(in={}, out={}, total={})",
-                    sessionId, runId, step, safeMaxSteps, resolved.modelName(),
-                    streamed.firstTokenMs(), llmLatencyMs, promptTokens, completionTokens, totalTokens);
-
-            // 分支 A：这一步模型没调任何工具（或已到最大步数） -> 说明模型已经得出最终回答，直接收尾返回！
-            if (isFinalStep || !chatResponse.hasToolCalls()) {
-                String finalReasoning = streamed.reasoningText().trim();
-                if (!finalReasoning.isEmpty()) {
-                    historyStore.appendEvent(
-                            sessionId, runId, RunStatus.RUNNING, HistoryEventType.THINKING, finalReasoning,
-                            Map.of("step", step, "durationMs", llmLatencyMs)
-                    );
-                    emit(eventSink, AgentEvent.thinking(step, safeMaxSteps, finalReasoning, llmLatencyMs, false));
+                Prompt requestPrompt = isFinalStep ? buildFinalWrapUpPrompt(prompt) : prompt;
+                ModelStepStreamer.StepOutput out = stepStreamer.streamStep(chatModel, requestPrompt, step, ctx);
+                if (ctx.isCancelled() || out.response() == null) {
+                    return journal.cancel(step, "during_llm_stream", geoTools.getActions());
                 }
 
-                String finalText = streamed.contentText().trim();
-                if (finalText.isEmpty()) {
-                    finalText = extractAssistantText(chatResponse).trim();
+                log.info("[Agent] session={} runId={} step={}/{} model={} firstTokenMs={} llmLatencyMs={} tokens(in={}, out={}, total={})",
+                        sessionId, runId, step, safeMaxSteps, resolved.modelName(),
+                        out.firstTokenMs(), out.llmLatencyMs(), out.promptTokens(), out.completionTokens(), out.totalTokens());
+
+                // 停机出口：无需调用工具，或已达最大步数上限 -> 记录思考并完成收尾
+                if (isFinalStep || !out.hasToolCalls()) {
+                    journal.recordThinking(step, out.reasoningText(), out.llmLatencyMs(), false);
+                    return journal.complete(step, resolved, out, geoTools.getActions());
                 }
-                String safeFinalText = finalText.isEmpty() ? "已完成操作。" : finalText;
 
-                Map<String, Object> finalPayload = new LinkedHashMap<>();
-                finalPayload.put("stepsUsed", step);
-                finalPayload.put("endpointId", resolved.endpointId());
-                finalPayload.put("modelName", resolved.modelName());
-                finalPayload.put("firstTokenMs", streamed.firstTokenMs());
-                finalPayload.put("llmLatencyMs", llmLatencyMs);
-                finalPayload.put("promptTokens", promptTokens);
-                finalPayload.put("completionTokens", completionTokens);
-                finalPayload.put("totalTokens", totalTokens);
+                // 继续行动：先记录调工具前的思考依据，再逐个执行工具调用
+                journal.recordThinking(step, out.combinedThought(), out.llmLatencyMs(), true);
+                if (ctx.isCancelled()) {
+                    return journal.cancel(step, "before_tools", geoTools.getActions());
+                }
 
-                long finalSeq = historyStore.appendEvent(
-                        sessionId, runId, RunStatus.COMPLETED, HistoryEventType.FINAL, safeFinalText, finalPayload
+                List<Message> nextHistory = toolExecutor.executeTools(
+                        step, prompt, out.response(), callbackMap, geoTools, ctx, journal
                 );
-                List<MapAction> allActions = geoTools.getActions();
-                emit(eventSink, AgentEvent.finalReply(finalSeq, step, safeMaxSteps, safeFinalText, allActions));
-                return new GeoAgentResponse(safeFinalText, allActions);
-            }
-
-            // 分支 B：这一步模型决定调用工具！把这一步的思考与判断依据存为 THINKING 事件，再执行工具
-            String stepThought = buildCombinedThought(streamed.reasoningText(), streamed.contentText());
-            if (!stepThought.isEmpty()) {
-                historyStore.appendEvent(
-                        sessionId, runId, RunStatus.RUNNING, HistoryEventType.THINKING, stepThought,
-                        Map.of("step", step, "durationMs", llmLatencyMs)
-                );
-                emit(eventSink, AgentEvent.thinking(step, safeMaxSteps, stepThought, llmLatencyMs, true));
-            }
-
-            AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
-            List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
-            for (AssistantMessage.ToolCall tc : toolCalls) {
-                historyStore.appendEvent(
-                        sessionId, runId, RunStatus.RUNNING, HistoryEventType.TOOL_CALL, tc.name(),
-                        Map.of("step", step, "tool", tc.name(), "args", tc.arguments() != null ? tc.arguments() : "")
-                );
-                emit(eventSink, AgentEvent.toolCall(step, safeMaxSteps, tc.name(), tc.arguments()));
-            }
-
-            if (isCancelled.getAsBoolean()) {
-                log.info("[Agent] session={} runId={} cancelled before tool execution at step {}", sessionId, runId, step);
-                return new GeoAgentResponse("任务已取消。", geoTools.getActions());
-            }
-
-            int prevActionCount = geoTools.getActions().size();
-            long toolStartNs = System.nanoTime();
-            List<Message> nextConversationHistory;
-            String toolSummary;
-            List<MapAction> newActions;
-            String toolLabel = toolCalls.size() == 1 ? toolCalls.get(0).name() : toolCalls.size() + " 个工具";
-
-            // 【可自愈错误兜底】捕获工具参数解析/执行异常，构造对应 tool_call_id 的错误 ToolResponseMessage 喂回模型自愈
-            try {
-                ToolExecutionResult executionResult = toolCallingManager.executeToolCalls(prompt, chatResponse);
-                nextConversationHistory = truncateLatestToolResponses(executionResult.conversationHistory());
-                List<MapAction> currentActions = geoTools.getActions();
-                newActions = List.copyOf(currentActions.subList(prevActionCount, currentActions.size()));
-                toolSummary = contextProjector.truncateToolOutput(extractLatestToolResponseSummary(nextConversationHistory));
-            } catch (Exception ex) {
-                String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                log.warn("[Agent] session={} runId={} step={} 工具解析/执行异常，回传模型自愈: {}",
-                        sessionId, runId, step, errMsg);
-
-                String feedback = "工具调用参数解析或执行失败（请务必使用标准双引号 JSON 且严格匹配参数类型重新调用）：" + errMsg;
-                List<ToolResponseMessage.ToolResponse> errorResponses = new ArrayList<>();
-                for (AssistantMessage.ToolCall tc : toolCalls) {
-                    errorResponses.add(new ToolResponseMessage.ToolResponse(tc.id(), tc.name(), feedback));
+                if (ctx.isCancelled()) {
+                    return journal.cancel(step, "during_tools", geoTools.getActions());
                 }
-                ToolResponseMessage errorMsg = ToolResponseMessage.builder()
-                        .responses(errorResponses)
-                        .build();
 
-                nextConversationHistory = new ArrayList<>(prompt.getInstructions());
-                nextConversationHistory.add(assistantMessage);
-                nextConversationHistory.add(errorMsg);
-                newActions = List.of();
-                toolSummary = "[已触发自愈重调] " + errMsg;
+                prompt = new Prompt(nextHistory, chatOptions);
             }
-            long durationMs = (System.nanoTime() - toolStartNs) / 1_000_000L;
-
-            Map<String, Object> resultPayload = new LinkedHashMap<>();
-            resultPayload.put("step", step);
-            resultPayload.put("tool", toolLabel);
-            resultPayload.put("durationMs", durationMs);
-            historyStore.appendEvent(
-                    sessionId, runId, RunStatus.RUNNING, HistoryEventType.TOOL_RESULT, toolSummary, resultPayload
-            );
-            for (MapAction act : newActions) {
-                historyStore.appendMapAction(sessionId, runId, act);
+            throw new IllegalStateException("Unreachable: loop always returns when step == safeMaxSteps");
+        } catch (RuntimeException ex) {
+            // 若异常是由客户端关闭页面/SSE 断开触发的取消信号引起，应记为 CANCELLED 而非 FAILED
+            if (ctx.isCancelled()) {
+                return journal.cancel(step, "client_disconnected", geoTools.getActions());
             }
-
-            emit(eventSink, AgentEvent.toolResult(step, safeMaxSteps, toolLabel, toolSummary, durationMs, newActions));
-            prompt = new Prompt(nextConversationHistory, chatOptions);
-        }
-
-        String fallbackReply = "已达到最大思考步数上限（" + safeMaxSteps + " 步）。";
-        long finalSeq = historyStore.appendEvent(
-                sessionId, runId, RunStatus.COMPLETED, HistoryEventType.FINAL, fallbackReply,
-                Map.of("stepsUsed", safeMaxSteps, "endpointId", resolved.endpointId())
-        );
-        List<MapAction> allActions = geoTools.getActions();
-        emit(eventSink, AgentEvent.finalReply(finalSeq, safeMaxSteps, safeMaxSteps, fallbackReply, allActions));
-        return new GeoAgentResponse(fallbackReply, allActions);
-    }
-
-    /**
-     * 单步流式调用大模型：一边把收到的文字碎片实时推给前端，一边把所有碎片拼成一个完整的 ChatResponse 返回。
-     *
-     * 为什么这里要用 AtomicLong 和 AtomicReference？（不是队列！只是装 1 个值的“单格盒子”）
-     * - Java 语法规定：Lambda 回调里引用的外部局部变量必须是 final（不能直接重新赋值，如 resp = x 会编译报错）；
-     * - 所以用 AtomicReference<ChatResponse> 当一个单格储物盒：流结束时调 aggregatedBox.set(完整响应) 塞进去，
-     *   流跑完后在外面调 aggregatedBox.get() 取出来；
-     * - 同理，firstTokenMs 初始放 -1，收到第 1 个字时用 compareAndSet(-1, 耗时) 记录“首字延迟”，后面的字再来就不会改写它了。
-     */
-    private StepStreamResult streamModelStep(
-            ChatModel chatModel,
-            Prompt requestPrompt,
-            int step,
-            int maxSteps,
-            BooleanSupplier isCancelled,
-            Consumer<AgentEvent> eventSink
-    ) {
-        long startNs = System.nanoTime();
-        // 单格数字盒：记录收到第 1 个字花了几毫秒（-1 表示还没收到第 1 个字）
-        AtomicLong firstTokenMs = new AtomicLong(-1L);
-        // 单格对象盒：用来接住流结束时 MessageAggregator 拼好的完整 ChatResponse（含完整 toolCalls）
-        AtomicReference<ChatResponse> aggregatedBox = new AtomicReference<>();
-
-        StringBuilder reasoningBuf = new StringBuilder();
-        StringBuilder contentBuf = new StringBuilder();
-
-        // 分拣器：如果本地模型在正文里夹带了 <think>...</think>，自动把里面的字拨给思考框，外面的字拨给正文框
-        ThinkTagSplitter tagSplitter = new ThinkTagSplitter(
-                thinkChunk -> {
-                    reasoningBuf.append(thinkChunk);
-                    emit(eventSink, AgentEvent.thinkingDelta(step, maxSteps, thinkChunk));
-                },
-                textChunk -> {
-                    contentBuf.append(textChunk);
-                    emit(eventSink, AgentEvent.textDelta(step, maxSteps, textChunk));
-                }
-        );
-
-        // MessageAggregator 是 Spring AI 自带的聚合器：
-        // - 每个分片流过时，触发下面的 doOnNext（我们用来实时往前端推打字机效果）；
-        // - 所有分片流完时，它会把碎片拼成 1 个完整的 ChatResponse 塞进 aggregatedBox::set 里。
-        // 注意避坑：MessageAggregator 内部用 Map.putAll 合并 metadata，最后一个空分片会把 reasoningContent 覆盖成 ""，
-        // 所以我们必须在 doOnNext 里自己用 reasoningBuf 把每一片的 reasoningContent 攒起来！
-        new MessageAggregator()
-                .aggregate(chatModel.stream(requestPrompt), aggregatedBox::set)
-                .doOnNext(chunk -> {
-                    if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
-                        return;
-                    }
-                    AssistantMessage out = chunk.getResult().getOutput();
-
-                    // 通道 1：云端推理模型（DeepSeek-R1 / Qwen3 / GLM）单独放在 metadata 里的 reasoningContent
-                    Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
-                    String rc = rcObj != null ? rcObj.toString() : "";
-                    if (!rc.isEmpty()) {
-                        markFirstToken(startNs, firstTokenMs);
-                        reasoningBuf.append(rc);
-                        emit(eventSink, AgentEvent.thinkingDelta(step, maxSteps, rc));
-                    }
-
-                    // 通道 2：普通正文增量（交给 ThinkTagSplitter 自动防备内嵌 <think> 标签）
-                    String textDelta = out.getText();
-                    if (textDelta != null && !textDelta.isEmpty()) {
-                        markFirstToken(startNs, firstTokenMs);
-                        tagSplitter.accept(textDelta);
-                    }
-                })
-                // 如果用户中途关了网页（isCancelled=true），立刻掐断上游大模型流，停止继续烧 Token
-                .takeUntil(chunk -> isCancelled.getAsBoolean())
-                // 在当前虚拟线程里等待这一步的流接收完毕（虚拟线程 block 成本极低，不会卡死 Tomcat 线程池）
-                .blockLast();
-
-        tagSplitter.flush();
-        long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
-        long ttft = firstTokenMs.get() >= 0 ? firstTokenMs.get() : totalMs;
-        return new StepStreamResult(
-                aggregatedBox.get(),
-                reasoningBuf.toString(),
-                contentBuf.toString(),
-                ttft,
-                totalMs
-        );
-    }
-
-    /** 只在收到第 1 个有效 token 的瞬间掐一次表，记录首字延迟（TTFT） */
-    private void markFirstToken(long startNs, AtomicLong firstTokenMs) {
-        if (firstTokenMs.get() < 0) {
-            firstTokenMs.compareAndSet(-1L, (System.nanoTime() - startNs) / 1_000_000L);
+            journal.fail(step, ex);
+            throw ex;
         }
     }
 
-    /**
-     * 当某一步既有原生推理（reasoning），又有调工具前写的 1~2 句行动说明（preToolContent）时，拼成一段完整思考。
-     */
-    private String buildCombinedThought(String reasoning, String preToolContent) {
-        String r = reasoning != null ? reasoning.trim() : "";
-        String c = preToolContent != null ? preToolContent.trim() : "";
-        if (!r.isEmpty() && !c.isEmpty()) {
-            return r + "\n\n【行动决策】" + c;
-        }
-        return !r.isEmpty() ? r : c;
-    }
-
-    /**
-     * 对最新一条 ToolResponseMessage 中的超长返回值执行截断，防止单步工具输出撑爆下一轮模型 Prompt。
-     */
-    private List<Message> truncateLatestToolResponses(List<Message> history) {
-        if (history == null || history.isEmpty()) {
-            return history;
-        }
-        int lastIdx = history.size() - 1;
-        Message last = history.get(lastIdx);
-        if (!(last instanceof ToolResponseMessage trm)) {
-            return history;
-        }
-        boolean modified = false;
-        List<ToolResponseMessage.ToolResponse> truncated = new ArrayList<>(trm.getResponses().size());
-        for (ToolResponseMessage.ToolResponse resp : trm.getResponses()) {
-            String raw = resp.responseData();
-            String safe = contextProjector.truncateToolOutput(raw);
-            if (raw != null && !raw.equals(safe)) {
-                modified = true;
-            }
-            truncated.add(new ToolResponseMessage.ToolResponse(resp.id(), resp.name(), safe));
-        }
-        if (!modified) {
-            return history;
-        }
-        List<Message> copy = new ArrayList<>(history);
-        copy.set(lastIdx, ToolResponseMessage.builder().responses(truncated).build());
-        return copy;
-    }
-
-    private String extractAssistantText(ChatResponse response) {
-        if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
-            return "";
-        }
-        String text = response.getResult().getOutput().getText();
-        return text != null ? text : "";
-    }
-
-    private String extractLatestToolResponseSummary(List<Message> conversationHistory) {
-        for (int i = conversationHistory.size() - 1; i >= 0; i--) {
-            Message msg = conversationHistory.get(i);
-            if (msg instanceof ToolResponseMessage trm) {
-                StringBuilder sb = new StringBuilder();
-                for (ToolResponseMessage.ToolResponse resp : trm.getResponses()) {
-                    if (!sb.isEmpty()) {
-                        sb.append(" | ");
-                    }
-                    sb.append(resp.name()).append(": ").append(resp.responseData());
-                }
-                return sb.toString();
-            }
-        }
-        return "";
-    }
-
-    private void emit(Consumer<AgentEvent> sink, AgentEvent event) {
-        if (sink != null) {
-            sink.accept(event);
-        }
+    /** 到达步数上限时：撤掉工具定义并追加收尾提示，强制模型用中文总结已完成操作 */
+    private Prompt buildFinalWrapUpPrompt(Prompt currentPrompt) {
+        List<Message> wrapUpMessages = new ArrayList<>(currentPrompt.getInstructions());
+        wrapUpMessages.add(new UserMessage("已到达最大执行步数上限，请停止调用任何工具，直接用简洁中文总结当前已完成的操作与结果。"));
+        ToolCallingChatOptions noToolOptions = ToolCallingChatOptions.builder()
+                .internalToolExecutionEnabled(false)
+                .build();
+        return new Prompt(wrapUpMessages, noToolOptions);
     }
 }

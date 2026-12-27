@@ -1,0 +1,146 @@
+package com.learning.ai.core.agent;
+
+import com.learning.ai.core.model.AgentEvent;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.metadata.Usage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.MessageAggregator;
+import org.springframework.ai.chat.prompt.Prompt;
+
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * 单步流式模型调用器（包级私有，专门负责跟 Spring AI 的流式 Flux、标签切分、耗时与 Token 统计打交道）。
+ *
+ * 把这一层抽出来之后，主循环 {@link GeoAgentEngine} 再也不用看到 {@code AtomicReference}、
+ * {@code MessageAggregator} 和 {@code ThinkTagSplitter} 等底层流处理细节。
+ */
+final class ModelStepStreamer {
+
+    /**
+     * 单步大模型流式推理完成后的结构化结果包。
+     */
+    record StepOutput(
+            ChatResponse response,
+            String reasoningText,
+            String contentText,
+            long firstTokenMs,
+            long llmLatencyMs,
+            int promptTokens,
+            int completionTokens,
+            int totalTokens
+    ) {
+        boolean hasToolCalls() {
+            return response != null && response.hasToolCalls();
+        }
+
+        /** 合并本步的原生深度思考与调工具前的行动说明 */
+        String combinedThought() {
+            String r = reasoningText != null ? reasoningText.trim() : "";
+            String c = contentText != null ? contentText.trim() : "";
+            if (!r.isEmpty() && !c.isEmpty()) {
+                return r + "\n\n【行动决策】" + c;
+            }
+            return !r.isEmpty() ? r : c;
+        }
+
+        /** 提取干净的最终回答正文（兜底防空） */
+        String finalReplyText() {
+            String text = contentText != null ? contentText.trim() : "";
+            if (text.isEmpty() && response != null
+                    && response.getResult() != null
+                    && response.getResult().getOutput() != null
+                    && response.getResult().getOutput().getText() != null) {
+                text = response.getResult().getOutput().getText().trim();
+            }
+            return text.isEmpty() ? "已完成操作。" : text;
+        }
+    }
+
+    /**
+     * 执行单步流式调用：
+     * 1. 实时把思考碎片（thinking_delta）和正文碎片（text_delta）推给前端；
+     * 2. 流结束时用 MessageAggregator 拼出完整的 ChatResponse（含合并好的 toolCalls）；
+     * 3. 统计首字延迟（firstTokenMs）、总延迟（llmLatencyMs）和 Token 消耗。
+     */
+    StepOutput streamStep(ChatModel chatModel, Prompt requestPrompt, int step, RunContext ctx) {
+        long startNs = System.nanoTime();
+        // 单格数字盒：记录收到第 1 个字花了几毫秒（-1 表示尚未收到）
+        AtomicLong firstTokenMs = new AtomicLong(-1L);
+        // 单格对象盒：接住流结束时 MessageAggregator 拼好的完整 ChatResponse
+        AtomicReference<ChatResponse> aggregatedBox = new AtomicReference<>();
+
+        StringBuilder reasoningBuf = new StringBuilder();
+        StringBuilder contentBuf = new StringBuilder();
+
+        ThinkTagSplitter tagSplitter = new ThinkTagSplitter(
+                thinkChunk -> {
+                    reasoningBuf.append(thinkChunk);
+                    ctx.emit(AgentEvent.thinkingDelta(step, ctx.maxSteps(), thinkChunk));
+                },
+                textChunk -> {
+                    contentBuf.append(textChunk);
+                    ctx.emit(AgentEvent.textDelta(step, ctx.maxSteps(), textChunk));
+                }
+        );
+
+        // 注意避坑：MessageAggregator 用 Map.putAll 合并 metadata，最后一个空 chunk 会覆盖掉 reasoningContent，
+        // 所以必须在 doOnNext 里逐片把 reasoningContent 累加到 reasoningBuf 中。
+        new MessageAggregator()
+                .aggregate(chatModel.stream(requestPrompt), aggregatedBox::set)
+                .doOnNext(chunk -> {
+                    if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
+                        return;
+                    }
+                    AssistantMessage out = chunk.getResult().getOutput();
+
+                    Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
+                    String rc = rcObj != null ? rcObj.toString() : "";
+                    if (!rc.isEmpty()) {
+                        markFirstToken(startNs, firstTokenMs);
+                        reasoningBuf.append(rc);
+                        ctx.emit(AgentEvent.thinkingDelta(step, ctx.maxSteps(), rc));
+                    }
+
+                    String textDelta = out.getText();
+                    if (textDelta != null && !textDelta.isEmpty()) {
+                        markFirstToken(startNs, firstTokenMs);
+                        tagSplitter.accept(textDelta);
+                    }
+                })
+                .takeUntil(chunk -> ctx.isCancelled())
+                .blockLast();
+
+        tagSplitter.flush();
+
+        long totalMs = (System.nanoTime() - startNs) / 1_000_000L;
+        long ttft = firstTokenMs.get() >= 0 ? firstTokenMs.get() : totalMs;
+        ChatResponse response = aggregatedBox.get();
+
+        Usage usage = (response != null && response.getMetadata() != null)
+                ? response.getMetadata().getUsage()
+                : null;
+        int promptTokens = usage != null && usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
+        int completionTokens = usage != null && usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
+        int totalTokens = usage != null && usage.getTotalTokens() != null ? usage.getTotalTokens() : 0;
+
+        return new StepOutput(
+                response,
+                reasoningBuf.toString(),
+                contentBuf.toString(),
+                ttft,
+                totalMs,
+                promptTokens,
+                completionTokens,
+                totalTokens
+        );
+    }
+
+    private void markFirstToken(long startNs, AtomicLong firstTokenMs) {
+        if (firstTokenMs.get() < 0) {
+            firstTokenMs.compareAndSet(-1L, (System.nanoTime() - startNs) / 1_000_000L);
+        }
+    }
+}
