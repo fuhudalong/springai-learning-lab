@@ -1,8 +1,8 @@
 package com.learning.ai.server.controller;
 
 import com.learning.ai.core.protocol.ModelRole;
-import com.learning.ai.host.llm.ModelEndpointView;
-import com.learning.ai.host.llm.ModelRouter;
+import com.learning.ai.llm.ModelEndpointView;
+import com.learning.ai.llm.ModelRouter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.web.bind.annotation.GetMapping;

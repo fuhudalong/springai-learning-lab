@@ -1,4 +1,4 @@
-package com.learning.ai.host.llm;
+package com.learning.ai.llm;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

@@ -1,9 +1,9 @@
 package com.learning.ai.server.controller;
 
-import com.learning.ai.host.llm.ModelEndpointUpsertRequest;
-import com.learning.ai.host.llm.ModelEndpointView;
-import com.learning.ai.host.llm.ModelProbeResult;
-import com.learning.ai.host.llm.ModelRouter;
+import com.learning.ai.llm.ModelEndpointUpsertRequest;
+import com.learning.ai.llm.ModelEndpointView;
+import com.learning.ai.llm.ModelProbeResult;
+import com.learning.ai.llm.ModelRouter;
 
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;

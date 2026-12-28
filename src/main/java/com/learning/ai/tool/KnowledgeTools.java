@@ -1,4 +1,4 @@
-package com.learning.ai.host.tool;
+package com.learning.ai.tool;
 
 import com.learning.ai.rag.KbCollectionView;
 import com.learning.ai.rag.KnowledgeBaseService;

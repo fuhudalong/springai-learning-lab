@@ -1,4 +1,4 @@
-package com.learning.ai.host.llm;
+package com.learning.ai.llm;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
