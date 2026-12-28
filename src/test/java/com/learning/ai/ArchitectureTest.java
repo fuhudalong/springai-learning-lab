@@ -91,4 +91,16 @@ class ArchitectureTest {
             .should().beAnnotatedWith(Component.class)
             .orShould().beMetaAnnotatedWith(Component.class)
             .because("core 的对象由 host.config 通过 @Bean 装配，core 自身不感知 Spring 容器");
+
+    /**
+     * 规则 4：纯循环引擎 core.agent 禁止反向依赖任何具体工具包（core.tool）。
+     *
+     * 为什么？AgentLoop 只管“推理 → 调工具 → 收尾”通用机制，绝不能写死任何业务工具名或业务提示词；
+     * 具体角色（MainGeoAgent、VisionInspectorTool 等）统一放 host.agent 平级复用 AgentLoop。
+     */
+    @ArchTest
+    static final ArchRule core_agent_loop_is_tool_agnostic = noClasses()
+            .that().resideInAPackage("com.learning.ai.core.agent..")
+            .should().dependOnClassesThat().resideInAPackage("com.learning.ai.core.tool..")
+            .because("core.agent 是纯通用循环引擎，不能硬编码或依赖具体业务工具");
 }

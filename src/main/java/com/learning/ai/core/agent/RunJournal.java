@@ -31,17 +31,16 @@ final class RunJournal {
 
     private final HistoryStore historyStore;
     private final RunContext ctx;
+    private final JournalMode mode;
 
-    RunJournal(HistoryStore historyStore, RunContext ctx) {
+    RunJournal(HistoryStore historyStore, RunContext ctx, JournalMode mode) {
         this.historyStore = historyStore;
         this.ctx = ctx;
+        this.mode = mode != null ? mode : JournalMode.FULL;
     }
 
-    /** 记录本轮用户的原始提问 */
-    void recordUserMessage(String userInput) {
-        historyStore.appendEvent(
-                ctx.sessionId(), ctx.runId(), RunStatus.RUNNING, HistoryEventType.USER_MESSAGE, userInput, Map.of()
-        );
+    private boolean isFullMode() {
+        return mode == JournalMode.FULL;
     }
 
     /** 通知前端：第 step 步开始 */
@@ -55,28 +54,32 @@ final class RunJournal {
             return;
         }
         String trimmed = thought.trim();
-        historyStore.appendEvent(
-                ctx.sessionId(),
-                ctx.runId(),
-                RunStatus.RUNNING,
-                HistoryEventType.THINKING,
-                trimmed,
-                Map.of("step", step, "durationMs", durationMs)
-        );
+        if (isFullMode()) {
+            historyStore.appendEvent(
+                    ctx.sessionId(),
+                    ctx.runId(),
+                    RunStatus.RUNNING,
+                    HistoryEventType.THINKING,
+                    trimmed,
+                    Map.of("step", step, "durationMs", durationMs)
+            );
+        }
         ctx.emit(AgentEvent.thinking(step, ctx.maxSteps(), trimmed, durationMs, isPreTool));
     }
 
     /** 记录并推送单个工具调用意图 */
     void recordToolCall(int step, AssistantMessage.ToolCall tc) {
         String args = tc.arguments() != null ? tc.arguments() : "";
-        historyStore.appendEvent(
-                ctx.sessionId(),
-                ctx.runId(),
-                RunStatus.RUNNING,
-                HistoryEventType.TOOL_CALL,
-                tc.name(),
-                Map.of("step", step, "tool", tc.name(), "args", args)
-        );
+        if (isFullMode()) {
+            historyStore.appendEvent(
+                    ctx.sessionId(),
+                    ctx.runId(),
+                    RunStatus.RUNNING,
+                    HistoryEventType.TOOL_CALL,
+                    tc.name(),
+                    Map.of("step", step, "tool", tc.name(), "args", args)
+            );
+        }
         ctx.emit(AgentEvent.toolCall(step, ctx.maxSteps(), tc.name(), args));
     }
 
@@ -88,20 +91,22 @@ final class RunJournal {
             long durationMs,
             List<MapAction> deltaActions
     ) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("step", step);
-        payload.put("tool", toolName);
-        payload.put("durationMs", durationMs);
-        historyStore.appendEvent(
-                ctx.sessionId(), ctx.runId(), RunStatus.RUNNING, HistoryEventType.TOOL_RESULT, summary, payload
-        );
+        if (isFullMode()) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("step", step);
+            payload.put("tool", toolName);
+            payload.put("durationMs", durationMs);
+            historyStore.appendEvent(
+                    ctx.sessionId(), ctx.runId(), RunStatus.RUNNING, HistoryEventType.TOOL_RESULT, summary, payload
+            );
+        }
         for (MapAction act : deltaActions) {
             historyStore.appendMapAction(ctx.sessionId(), ctx.runId(), act);
         }
         ctx.emit(AgentEvent.toolResult(step, ctx.maxSteps(), toolName, summary, durationMs, deltaActions));
     }
 
-    /** 终态 1：正常完成收尾（写入 RunStatus.COMPLETED） */
+    /** 终态 1：正常完成收尾（主智能体写 COMPLETED + 发 final；子智能体仅返回文本不覆盖主运行终态） */
     GeoAgentResponse complete(
             int step,
             ResolvedModel resolved,
@@ -109,6 +114,9 @@ final class RunJournal {
             List<MapAction> allActions
     ) {
         String safeFinalText = out.finalReplyText();
+        if (!isFullMode()) {
+            return new GeoAgentResponse(safeFinalText, allActions);
+        }
 
         Map<String, Object> finalPayload = new LinkedHashMap<>();
         finalPayload.put("stepsUsed", step);
@@ -132,14 +140,16 @@ final class RunJournal {
         log.info("[Agent] session={} runId={} cancelled at step={} phase={}",
                 ctx.sessionId(), ctx.runId(), step, phase);
         String cancelNote = "任务已取消。";
-        historyStore.appendEvent(
-                ctx.sessionId(),
-                ctx.runId(),
-                RunStatus.CANCELLED,
-                HistoryEventType.FINAL,
-                cancelNote,
-                Map.of("step", step, "phase", phase)
-        );
+        if (isFullMode()) {
+            historyStore.appendEvent(
+                    ctx.sessionId(),
+                    ctx.runId(),
+                    RunStatus.CANCELLED,
+                    HistoryEventType.FINAL,
+                    cancelNote,
+                    Map.of("step", step, "phase", phase)
+            );
+        }
         return new GeoAgentResponse(cancelNote, actionsSoFar);
     }
 
@@ -148,13 +158,15 @@ final class RunJournal {
         String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
         log.error("[Agent] session={} runId={} failed at step={}: {}",
                 ctx.sessionId(), ctx.runId(), step, errMsg);
-        historyStore.appendEvent(
-                ctx.sessionId(),
-                ctx.runId(),
-                RunStatus.FAILED,
-                HistoryEventType.FINAL,
-                "执行异常中止：" + errMsg,
-                Map.of("step", step, "error", errMsg)
-        );
+        if (isFullMode()) {
+            historyStore.appendEvent(
+                    ctx.sessionId(),
+                    ctx.runId(),
+                    RunStatus.FAILED,
+                    HistoryEventType.FINAL,
+                    "执行异常中止：" + errMsg,
+                    Map.of("step", step, "error", errMsg)
+            );
+        }
     }
 }

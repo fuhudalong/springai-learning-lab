@@ -20,14 +20,20 @@ public record AgentEvent(
         String result,
         Long durationMs,
         String reply,
-        List<MapAction> actions
+        List<MapAction> actions,
+        String agent
 ) {
+    /** 附加当前发射该事件的智能体名称（main / vision-inspector 等），便于前端缩进与徽章区分 */
+    public AgentEvent withAgent(String agentName) {
+        return new AgentEvent(type, seq, step, maxSteps, tool, args, result, durationMs, reply, actions, agentName);
+    }
+
     public static AgentEvent stepStart(int step, int maxSteps) {
-        return new AgentEvent("step_start", null, step, maxSteps, null, null, null, null, null, null);
+        return new AgentEvent("step_start", null, step, maxSteps, null, null, null, null, null, null, null);
     }
 
     public static AgentEvent thinkingDelta(int step, int maxSteps, String delta) {
-        return new AgentEvent("thinking_delta", null, step, maxSteps, null, null, delta, null, null, null);
+        return new AgentEvent("thinking_delta", null, step, maxSteps, null, null, delta, null, null, null, null);
     }
 
     public static AgentEvent thinking(int step, int maxSteps, String fullThought, long durationMs, boolean isPreTool) {
@@ -41,16 +47,22 @@ public record AgentEvent(
                 fullThought,
                 durationMs,
                 null,
+                null,
                 null
         );
     }
 
     public static AgentEvent textDelta(int step, int maxSteps, String delta) {
-        return new AgentEvent("text_delta", null, step, maxSteps, null, null, null, null, delta, null);
+        return new AgentEvent("text_delta", null, step, maxSteps, null, null, null, null, delta, null, null);
     }
 
     public static AgentEvent toolCall(int step, int maxSteps, String tool, String args) {
-        return new AgentEvent("tool_call", null, step, maxSteps, tool, args, null, null, null, null);
+        return new AgentEvent("tool_call", null, step, maxSteps, tool, args, null, null, null, null, null);
+    }
+
+    /** 通知前端执行浏览器端工具（如读取真实相机 / 截图），完成后 POST 回 /api/geo/agent/tool-result */
+    public static AgentEvent clientToolRequest(int step, int maxSteps, String tool, String argsJson) {
+        return new AgentEvent("client_tool_request", null, step, maxSteps, tool, argsJson, null, null, null, null, null);
     }
 
     public static AgentEvent toolResult(
@@ -61,14 +73,14 @@ public record AgentEvent(
             long durationMs,
             List<MapAction> actions
     ) {
-        return new AgentEvent("tool_result", null, step, maxSteps, tool, null, result, durationMs, null, actions);
+        return new AgentEvent("tool_result", null, step, maxSteps, tool, null, result, durationMs, null, actions, null);
     }
 
     public static AgentEvent finalReply(Long seq, int stepsUsed, int maxSteps, String reply, List<MapAction> actions) {
-        return new AgentEvent("final", seq, stepsUsed, maxSteps, null, null, null, null, reply, actions);
+        return new AgentEvent("final", seq, stepsUsed, maxSteps, null, null, null, null, reply, actions, null);
     }
 
     public static AgentEvent error(String message) {
-        return new AgentEvent("error", null, null, null, null, null, message, null, null, null);
+        return new AgentEvent("error", null, null, null, null, null, message, null, null, null, null);
     }
 }

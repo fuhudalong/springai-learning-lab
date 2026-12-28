@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 record RunContext(
         String sessionId,
         String runId,
+        String agentName,
         int maxSteps,
         BooleanSupplier cancelCheck,
         Consumer<AgentEvent> eventSink
@@ -20,10 +21,10 @@ record RunContext(
         return cancelCheck != null && cancelCheck.getAsBoolean();
     }
 
-    /** 向前端 SSE 通道发射一条实时事件 */
+    /** 向前端 SSE 通道发射一条实时事件（自动打上 agentName 标签区分主/子智能体） */
     void emit(AgentEvent event) {
         if (eventSink != null && event != null) {
-            eventSink.accept(event);
+            eventSink.accept(event.agent() == null ? event.withAgent(agentName) : event);
         }
     }
 }

@@ -193,6 +193,7 @@ public class ModelRouter implements ModelProvider {
         return "OK";
     }
 
+    @Override
     public ResolvedModel resolve(ModelRole role) {
         ResolvedModel direct = findReadyByRole(role);
         if (direct != null) {
@@ -207,6 +208,30 @@ public class ModelRouter implements ModelProvider {
         }
         log.warn("[LLM] role={} 无可用已配置端点，回退至默认 Spring ChatModel", role);
         return new ResolvedModel("spring-default", "default", fallbackChatModel);
+    }
+
+    @Override
+    public Optional<ResolvedModel> resolveVision() {
+        // 1. 优先使用 VISION 角色下已启用、Key 就绪且声明支持视觉的端点
+        List<ModelEndpointEntity> visionCandidates =
+                repository.findByRoleAndEnabledTrueOrderByIsDefaultDescPriorityAscIdAsc(ModelRole.VISION.name());
+        for (ModelEndpointEntity ep : visionCandidates) {
+            if (ep.isSupportsVision() && isKeyReady(ep)) {
+                ChatModel model = modelCache.computeIfAbsent(ep.getId(), k -> buildChatModel(ep));
+                log.info("[LLM] VISION -> endpoint={} ({})", ep.getId(), ep.getModelName());
+                return Optional.of(new ResolvedModel(ep.getId(), ep.getModelName(), model));
+            }
+        }
+        // 2. 兜底：若用户把多模态模型配在了其他角色（如 SMART/LOCAL）且勾选了 supportsVision，也直接复用
+        for (ModelEndpointEntity ep : repository.findAllByOrderByRoleAscIsDefaultDescPriorityAscIdAsc()) {
+            if (ep.isEnabled() && ep.isSupportsVision() && isKeyReady(ep)) {
+                ChatModel model = modelCache.computeIfAbsent(ep.getId(), k -> buildChatModel(ep));
+                log.info("[LLM] VISION (fallback supportsVision=true) -> endpoint={} ({})", ep.getId(), ep.getModelName());
+                return Optional.of(new ResolvedModel(ep.getId(), ep.getModelName(), model));
+            }
+        }
+        log.warn("[LLM] 未找到任何已启用、已配置 Key 且 supportsVision=true 的视觉模型端点");
+        return Optional.empty();
     }
 
     private ResolvedModel findReadyByRole(ModelRole role) {

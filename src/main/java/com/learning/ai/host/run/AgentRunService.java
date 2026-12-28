@@ -1,8 +1,8 @@
 package com.learning.ai.host.run;
 
-import com.learning.ai.core.agent.GeoAgentEngine;
 import com.learning.ai.core.model.AgentEvent;
 import com.learning.ai.core.model.GeoAgentResponse;
+import com.learning.ai.host.agent.MainGeoAgent;
 import com.learning.ai.host.session.SessionHistoryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,13 +29,19 @@ public class AgentRunService {
     public record RunHandle(String runId, String sessionId, AtomicBoolean cancelled) {
     }
 
-    private final GeoAgentEngine engine;
+    private final MainGeoAgent mainGeoAgent;
     private final SessionHistoryService sessionHistoryService;
+    private final ClientToolBroker clientToolBroker;
     private final ConcurrentHashMap<String, RunHandle> activeRuns = new ConcurrentHashMap<>();
 
-    public AgentRunService(GeoAgentEngine engine, SessionHistoryService sessionHistoryService) {
-        this.engine = engine;
+    public AgentRunService(
+            MainGeoAgent mainGeoAgent,
+            SessionHistoryService sessionHistoryService,
+            ClientToolBroker clientToolBroker
+    ) {
+        this.mainGeoAgent = mainGeoAgent;
         this.sessionHistoryService = sessionHistoryService;
+        this.clientToolBroker = clientToolBroker;
     }
 
     public RunHandle tryAcquire(String sessionId) {
@@ -51,6 +57,7 @@ public class AgentRunService {
     public void cancel(RunHandle handle) {
         if (handle != null && handle.cancelled().compareAndSet(false, true)) {
             log.info("[Run] 收到取消信号 session={} runId={}", handle.sessionId(), handle.runId());
+            clientToolBroker.cancelRun(handle.runId());
         }
     }
 
@@ -59,7 +66,7 @@ public class AgentRunService {
             String message,
             Consumer<AgentEvent> eventSink
     ) {
-        return execute(handle, message, GeoAgentEngine.DEFAULT_MAX_STEPS, eventSink);
+        return execute(handle, message, MainGeoAgent.DEFAULT_MAX_STEPS, eventSink);
     }
 
     public GeoAgentResponse execute(
@@ -70,7 +77,7 @@ public class AgentRunService {
     ) {
         try {
             sessionHistoryService.ensureSession(handle.sessionId(), message);
-            return engine.run(
+            return mainGeoAgent.run(
                     handle.sessionId(),
                     handle.runId(),
                     message,

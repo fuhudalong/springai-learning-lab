@@ -3,7 +3,6 @@ package com.learning.ai.core.agent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.model.MapAction;
-import com.learning.ai.core.tool.GeoAgentTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -17,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * 单步工具逐个执行器（包级私有，取代原先黑盒整批执行的 {@code ToolCallingManager}）。
@@ -63,7 +63,7 @@ final class ToolStepExecutor {
             Prompt currentPrompt,
             ChatResponse chatResponse,
             Map<String, ToolCallback> callbackMap,
-            GeoAgentTools geoTools,
+            Supplier<List<MapAction>> drainPendingActions,
             RunContext ctx,
             RunJournal journal
     ) {
@@ -77,7 +77,6 @@ final class ToolStepExecutor {
             }
 
             journal.recordToolCall(step, tc);
-            int beforeActionCount = geoTools.getActions().size();
             long startNs = System.nanoTime();
 
             String toolName = tc.name();
@@ -111,8 +110,8 @@ final class ToolStepExecutor {
             }
 
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-            List<MapAction> currentActions = geoTools.getActions();
-            List<MapAction> deltaActions = List.copyOf(currentActions.subList(beforeActionCount, currentActions.size()));
+            // 消费式取出本次工具新产生的地图动作（无任何具体工具名特判）
+            List<MapAction> deltaActions = drainPendingActions != null ? drainPendingActions.get() : List.of();
 
             // 每完成 1 个工具调用，立刻落库并把新增地图动作推给前端 Cesium
             journal.recordToolResult(step, toolName, summaryForHistory, durationMs, deltaActions);

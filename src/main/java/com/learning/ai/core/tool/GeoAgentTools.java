@@ -35,6 +35,7 @@ public class GeoAgentTools {
 
     private final SceneState sceneState;
     private final List<MapAction> actions = new ArrayList<>();
+    private int drainedIndex = 0;
 
     public GeoAgentTools(SceneState sceneState) {
         this.sceneState = (sceneState != null) ? sceneState : SceneState.empty();
@@ -42,6 +43,20 @@ public class GeoAgentTools {
 
     public List<MapAction> getActions() {
         return List.copyOf(actions);
+    }
+
+    /**
+     * 消费式取出自上次调用以来新增的地图动作。
+     * 供 AgentLoop 每跑完 1 个工具立即推送前端并落库；父子智能体共享同一份 GeoAgentTools 时，
+     * 子智能体已实时取走并派发的动作不会在父层被重复推送，彻底消灭工具名特判。
+     */
+    public List<MapAction> drainPendingActions() {
+        if (drainedIndex >= actions.size()) {
+            return List.of();
+        }
+        List<MapAction> pending = List.copyOf(actions.subList(drainedIndex, actions.size()));
+        drainedIndex = actions.size();
+        return pending;
     }
 
     @Tool(description = "查看当前三维地球上已有的全部标绘实体（含 entityId、名称、颜色、坐标）、底图风格与环境氛围。修改或删除已有图形前应先调用此工具获取 entityId。")
