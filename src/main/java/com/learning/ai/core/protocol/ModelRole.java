@@ -7,7 +7,8 @@ public enum ModelRole {
     SMART,
     FAST,
     VISION,
-    LOCAL;
+    LOCAL,
+    EMBEDDING;
 
     public static ModelRole fromString(String value) {
         if (value == null || value.isBlank()) {

@@ -48,9 +48,11 @@ class ArchitectureTest {
             .layer("server").definedBy("com.learning.ai.server..")
             .layer("host").definedBy("com.learning.ai.host..")
             .layer("core").definedBy("com.learning.ai.core..")
+            .layer("rag").definedBy("com.learning.ai.rag..")
             .whereLayer("server").mayNotBeAccessedByAnyLayer()
             .whereLayer("host").mayOnlyBeAccessedByLayers("server")
-            .whereLayer("core").mayOnlyBeAccessedByLayers("host", "server");
+            .whereLayer("core").mayOnlyBeAccessedByLayers("host", "server")
+            .whereLayer("rag").mayOnlyBeAccessedByLayers("host", "server");
 
     /**
      * 规则 2：core 不碰"基础设施技术"。
@@ -103,4 +105,20 @@ class ArchitectureTest {
             .that().resideInAPackage("com.learning.ai.core.agent..")
             .should().dependOnClassesThat().resideInAPackage("com.learning.ai.core.tool..")
             .because("core.agent 是纯通用循环引擎，不能硬编码或依赖具体业务工具");
+
+    /**
+     * 规则 5：独立 RAG 模块双向隔离（不依赖 core/host/server，core 也不依赖 rag）。
+     *
+     * 为什么？RAG 是可插拔的外挂知识库能力，而非 Agent 内核；
+     * 通过 rag.EmbeddingProvider SPI 倒置接入 ModelRouter，未来可直接整体拆成独立微服务。
+     */
+    @ArchTest
+    static final ArchRule rag_module_is_isolated = noClasses()
+            .that().resideInAPackage("com.learning.ai.rag..")
+            .should().dependOnClassesThat().resideInAnyPackage(
+                    "com.learning.ai.core..",
+                    "com.learning.ai.host..",
+                    "com.learning.ai.server.."
+            )
+            .because("rag 是独立可拆离的知识库模块，严禁耦合 Agent 内核、宿主层或 HTTP 层");
 }

@@ -3,14 +3,18 @@ package com.learning.ai.host.llm;
 import com.learning.ai.core.protocol.ModelProvider;
 import com.learning.ai.core.protocol.ModelRole;
 import com.learning.ai.core.protocol.ResolvedModel;
+import com.learning.ai.rag.EmbeddingProvider;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
+import org.springframework.ai.openai.OpenAiEmbeddingModel;
+import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
@@ -32,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 3. 本地 Ollama 等无鉴权服务直接放行。
  */
 @Component
-public class ModelRouter implements ModelProvider {
+public class ModelRouter implements ModelProvider, EmbeddingProvider {
 
     private static final Logger log = LoggerFactory.getLogger(ModelRouter.class);
 
@@ -52,6 +56,7 @@ public class ModelRouter implements ModelProvider {
     private final ChatModel fallbackChatModel;
 
     private final Map<String, ChatModel> modelCache = new ConcurrentHashMap<>();
+    private final Map<String, OpenAiEmbeddingModel> embeddingModelCache = new ConcurrentHashMap<>();
 
     public ModelRouter(
             ModelEndpointRepository repository,
@@ -89,8 +94,9 @@ public class ModelRouter implements ModelProvider {
     public void upsert(ModelEndpointUpsertRequest req) {
         String id = req.id().trim();
         String role = ModelRole.fromString(req.role()).name();
+        String defaultPath = ModelRole.EMBEDDING.name().equals(role) ? "/v1/embeddings" : "/v1/chat/completions";
         String completionsPath = (req.completionsPath() == null || req.completionsPath().isBlank())
-                ? "/v1/chat/completions"
+                ? defaultPath
                 : req.completionsPath().trim();
         String apiKeyEnv = (req.apiKeyEnv() == null || req.apiKeyEnv().isBlank())
                 ? null
@@ -270,6 +276,49 @@ public class ModelRouter implements ModelProvider {
     private void evictModelCache(String endpointId) {
         String prefix = endpointId + ":";
         modelCache.keySet().removeIf(k -> k.equals(endpointId) || k.startsWith(prefix));
+        embeddingModelCache.remove(endpointId);
+    }
+
+    @Override
+    public EmbeddingResult embedBatch(List<String> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return new EmbeddingResult("", "", List.of());
+        }
+        ModelEndpointEntity ep = findReadyEmbeddingEndpoint();
+        OpenAiEmbeddingModel model = embeddingModelCache.computeIfAbsent(ep.getId(), k -> buildEmbeddingModel(ep));
+        List<float[]> vectors = model.embed(texts);
+        log.debug("[LLM] EMBEDDING -> endpoint={} ({}) batchSize={}", ep.getId(), ep.getModelName(), texts.size());
+        return new EmbeddingResult(ep.getId(), ep.getModelName(), vectors);
+    }
+
+    private ModelEndpointEntity findReadyEmbeddingEndpoint() {
+        List<ModelEndpointEntity> candidates =
+                repository.findByRoleAndEnabledTrueOrderByIsDefaultDescPriorityAscIdAsc(ModelRole.EMBEDDING.name());
+        for (ModelEndpointEntity ep : candidates) {
+            if (isKeyReady(ep)) {
+                return ep;
+            }
+        }
+        throw new IllegalStateException(
+                "未找到已启用且 Key 就绪的 EMBEDDING 向量模型端点，请先在「模型配置」中配置 EMBEDDING 端点（如 SiliconFlow · BAAI/bge-m3）。"
+        );
+    }
+
+    private OpenAiEmbeddingModel buildEmbeddingModel(ModelEndpointEntity ep) {
+        String apiKey = resolveApiKey(ep);
+        String embeddingsPath = (ep.getCompletionsPath() == null || ep.getCompletionsPath().isBlank()
+                || "/v1/chat/completions".equals(ep.getCompletionsPath()))
+                ? "/v1/embeddings"
+                : ep.getCompletionsPath();
+        OpenAiApi api = OpenAiApi.builder()
+                .baseUrl(ep.getBaseUrl())
+                .apiKey(apiKey != null ? apiKey : "ollama")
+                .embeddingsPath(embeddingsPath)
+                .build();
+        OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder()
+                .model(ep.getModelName())
+                .build();
+        return new OpenAiEmbeddingModel(api, MetadataMode.EMBED, options);
     }
 
     private static String normalizeThinkingLevel(String raw) {
@@ -297,6 +346,14 @@ public class ModelRouter implements ModelProvider {
 
         long startNs = System.nanoTime();
         try {
+            if (ModelRole.EMBEDDING.name().equals(ep.getRole())) {
+                float[] vec = buildEmbeddingModel(ep).embed("geoai embedding probe");
+                long latencyMs = (System.nanoTime() - startNs) / 1_000_000L;
+                return new ModelProbeResult(
+                        ep.getId(), ep.getModelName(), true, latencyMs,
+                        "向量连通 (dim=" + vec.length + ")"
+                );
+            }
             ChatModel model = buildChatModel(ep);
             ChatResponse resp = model.call(new Prompt("只回复OK"));
             long latencyMs = (System.nanoTime() - startNs) / 1_000_000L;
