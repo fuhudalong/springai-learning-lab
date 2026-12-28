@@ -4,14 +4,17 @@ import jakarta.validation.constraints.NotBlank;
 
 /**
  * 统一对话请求 DTO。
- * 使用 Java record 减少样板代码。
  *
- * @param sessionId 会话 ID，用于多轮对话记忆隔离（为空时 Controller 可给默认值）
- * @param message   用户输入的问题
+ * @param sessionId       会话 ID，用于多轮对话记忆隔离
+ * @param message         用户输入的问题
+ * @param modelEndpointId 可选：前端指定的模型端点 ID（为空时按默认 SMART 路由）
+ * @param thinkingLevel   可选：思考深度档位（low / medium / high，仅对 supportsThinking=true 的模型生效）
  */
 public record ChatRequest(
         String sessionId,
-        @NotBlank(message = "message 不能为空") String message
+        @NotBlank(message = "message 不能为空") String message,
+        String modelEndpointId,
+        String thinkingLevel
 ) {
     public String effectiveSessionId() {
         return (sessionId == null || sessionId.isBlank()) ? "default-session" : sessionId;

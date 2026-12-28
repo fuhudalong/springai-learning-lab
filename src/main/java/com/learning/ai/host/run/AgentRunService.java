@@ -64,15 +64,19 @@ public class AgentRunService {
     public GeoAgentResponse execute(
             RunHandle handle,
             String message,
+            String modelEndpointId,
+            String thinkingLevel,
             Consumer<AgentEvent> eventSink
     ) {
-        return execute(handle, message, MainGeoAgent.DEFAULT_MAX_STEPS, eventSink);
+        return execute(handle, message, MainGeoAgent.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, eventSink);
     }
 
     public GeoAgentResponse execute(
             RunHandle handle,
             String message,
             int maxSteps,
+            String modelEndpointId,
+            String thinkingLevel,
             Consumer<AgentEvent> eventSink
     ) {
         try {
@@ -82,6 +86,8 @@ public class AgentRunService {
                     handle.runId(),
                     message,
                     maxSteps,
+                    modelEndpointId,
+                    thinkingLevel,
                     handle.cancelled()::get,
                     eventSink
             );

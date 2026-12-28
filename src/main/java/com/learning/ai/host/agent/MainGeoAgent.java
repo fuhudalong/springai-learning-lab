@@ -15,17 +15,20 @@ import com.learning.ai.core.protocol.ModelRole;
 import com.learning.ai.core.protocol.RunStatus;
 import com.learning.ai.core.scene.SceneState;
 import com.learning.ai.core.tool.ClientMapTools;
-import com.learning.ai.core.tool.GeoAgentTools;
+import com.learning.ai.core.tool.EntityPlotTools;
+import com.learning.ai.core.tool.GlobeControlTools;
+import com.learning.ai.core.tool.PlanTools;
+import com.learning.ai.core.tool.SceneActionRecorder;
+import com.learning.ai.core.tool.Toolset;
 import com.learning.ai.host.tool.GeocodeTools;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.support.ToolCallbacks;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -33,7 +36,7 @@ import java.util.function.Consumer;
  * GeoAI 主智能体（位于 host/agent/，只负责主角色 Prompt、加载场景与装配主工具集，然后驱动纯通用的 {@link AgentLoop}）。
  *
  * <p>与 {@link VisionInspectorTool}（子智能体）平级，共同复用 {@code core/agent/AgentLoop}，
- * 不把任何业务提示词或工具名塞进循环引擎。</p>
+ * 并通过 {@link Toolset} 统一完成重名校验、数量门禁（&gt;18 告警）与主/子工具子集裁剪。</p>
  */
 @Component
 public class MainGeoAgent {
@@ -46,7 +49,8 @@ public class MainGeoAgent {
             2. 涉及地图操作时，必须直接发起真实 Tool Call；严禁在正文里输出伪造的 JSON 或先写操作计划。
             3. 查地名坐标优先用 geocode 获取真实 WGS84 经纬度，不要凭记忆编造。
             4. 修改或删除已有要素时，优先使用下方【当前地球实时状态摘要】中的 entityId。
-            5. 工具执行完毕后，用简洁中文总结结果。
+            5. 遇到 3 步以上的复杂空间任务时，可先调用 updatePlan 列出步骤并在推进时更新状态。
+            6. 工具执行完毕后，用简洁中文总结结果。
             """;
 
     private final AgentLoop agentLoop;
@@ -77,6 +81,8 @@ public class MainGeoAgent {
             String runId,
             String userInput,
             int maxSteps,
+            String modelEndpointId,
+            String thinkingLevel,
             BooleanSupplier isCancelled,
             Consumer<AgentEvent> eventSink
     ) {
@@ -87,10 +93,12 @@ public class MainGeoAgent {
         SceneState sceneState = historyStore.rebuildSceneState(sessionId);
         historyStore.appendEvent(sessionId, runId, RunStatus.RUNNING, HistoryEventType.USER_MESSAGE, userInput, Map.of());
 
-        // 2. 组装主智能体的工具集（地图原语 + 地理编码 + 客户端双向工具 + 视觉质检子智能体）
-        GeoAgentTools geoTools = new GeoAgentTools(sceneState);
+        // 2. 组装全量工具池（实体标绘 + 地球控制 + 进度清单 + 地理编码 + 双向工具 + 视觉质检子智能体）
+        SceneActionRecorder recorder = new SceneActionRecorder(sceneState);
         List<Object> allTools = new ArrayList<>();
-        allTools.add(geoTools);
+        allTools.add(new EntityPlotTools(recorder));
+        allTools.add(new GlobeControlTools(recorder));
+        allTools.add(new PlanTools(eventSink));
         allTools.add(geocodeTools);
 
         VisionInspectorTool visionInspectorTool = null;
@@ -101,8 +109,7 @@ public class MainGeoAgent {
             visionInspectorTool = new VisionInspectorTool(
                     agentLoop,
                     contextProjector,
-                    sceneState,
-                    geoTools,
+                    recorder,
                     sessionId,
                     runId,
                     isCancelled,
@@ -111,19 +118,18 @@ public class MainGeoAgent {
             allTools.add(visionInspectorTool);
         }
 
-        ToolCallback[] allCallbacks = ToolCallbacks.from(allTools.toArray());
+        // 统一经过 Toolset 校验重名与 >18 门禁，再按角色裁剪出主/子工具集
+        Toolset toolset = Toolset.from(allTools);
         if (visionInspectorTool != null) {
-            visionInspectorTool.bindCandidateCallbacks(allCallbacks);
+            visionInspectorTool.bindToolset(toolset);
         }
-        // 主智能体隐藏底层原子工具 inspectMapScreenshot，凡是看图/视觉质检统一走 delegateToVisionInspector 子智能体，
-        // 避免主模型在两个功能重叠的看图工具之间纠结、跳过子智能体！
-        ToolCallback[] mainCallbacks = Arrays.stream(allCallbacks)
-                .filter(cb -> cb != null && cb.getToolDefinition() != null)
-                .filter(cb -> !"inspectMapScreenshot".equals(cb.getToolDefinition().name()))
-                .toArray(ToolCallback[]::new);
+        // 主智能体隐藏底层原子工具 inspectMapScreenshot，凡是看图/视觉质检统一走 delegateToVisionInspector 子智能体
+        ToolCallback[] mainCallbacks = toolset.excluding(Set.of("inspectMapScreenshot"));
 
         // 3. 投影上下文并交给纯通用 AgentLoop 执行
-        AgentProfile profile = new AgentProfile("main", ModelRole.SMART, MAIN_SYSTEM_PROMPT, safeMaxSteps);
+        AgentProfile profile = new AgentProfile(
+                "main", ModelRole.SMART, MAIN_SYSTEM_PROMPT, safeMaxSteps, modelEndpointId, thinkingLevel
+        );
         List<Message> initialMessages = contextProjector.project(
                 profile.systemPrompt(), priorHistory, sceneState, userInput
         );
@@ -134,8 +140,8 @@ public class MainGeoAgent {
                 runId,
                 initialMessages,
                 mainCallbacks,
-                geoTools::drainPendingActions,
-                geoTools::getActions,
+                recorder::drainPendingActions,
+                recorder::getActions,
                 JournalMode.FULL,
                 isCancelled,
                 eventSink

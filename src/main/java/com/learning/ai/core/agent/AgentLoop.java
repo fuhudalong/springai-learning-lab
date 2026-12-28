@@ -78,10 +78,13 @@ public class AgentLoop {
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        ResolvedModel resolved = modelProvider.resolve(profile.modelRole());
+        ResolvedModel resolved = modelProvider.resolve(
+                profile.modelEndpointId(), profile.modelRole(), profile.thinkingLevel()
+        );
         ChatModel chatModel = resolved.chatModel();
-        log.info("[Loop:{}] session={} runId={} model={} ({}) tools={} maxSteps={} mode={}",
+        log.info("[Loop:{}] session={} runId={} model={} ({}) thinking={} tools={} maxSteps={} mode={}",
                 profile.name(), sessionId, runId, resolved.endpointId(), resolved.modelName(),
+                profile.thinkingLevel() != null ? profile.thinkingLevel() : "default",
                 callbackMap.keySet(), safeMaxSteps, journalMode);
 
         Prompt prompt = new Prompt(initialMessages, chatOptions);

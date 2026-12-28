@@ -65,6 +65,11 @@ public record AgentEvent(
         return new AgentEvent("client_tool_request", null, step, maxSteps, tool, argsJson, null, null, null, null, null);
     }
 
+    /** 通知前端实时刷新任务进度清单（每次全量覆盖 steps JSON） */
+    public static AgentEvent planUpdate(String planJson) {
+        return new AgentEvent("plan_update", null, null, null, null, null, planJson, null, null, null, null);
+    }
+
     public static AgentEvent toolResult(
             int step,
             int maxSteps,

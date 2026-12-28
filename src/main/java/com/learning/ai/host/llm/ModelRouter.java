@@ -138,7 +138,7 @@ public class ModelRouter implements ModelProvider {
         entity.setUpdatedAt(now);
 
         repository.save(entity);
-        modelCache.remove(id);
+        evictModelCache(id);
     }
 
     @Transactional
@@ -167,7 +167,7 @@ public class ModelRouter implements ModelProvider {
         entity.setEnabled(!entity.isEnabled());
         entity.setUpdatedAt(OffsetDateTime.now());
         repository.save(entity);
-        modelCache.remove(id);
+        evictModelCache(id);
         return true;
     }
 
@@ -189,24 +189,37 @@ public class ModelRouter implements ModelProvider {
             return "不能删除最后一个启用的 SMART 主模型。";
         }
         repository.deleteById(id);
-        modelCache.remove(id);
+        evictModelCache(id);
         return "OK";
     }
 
     @Override
     public ResolvedModel resolve(ModelRole role) {
-        ResolvedModel direct = findReadyByRole(role);
+        return resolve(null, role, null);
+    }
+
+    @Override
+    public ResolvedModel resolve(String endpointId, ModelRole fallbackRole, String thinkingLevel) {
+        String effort = normalizeThinkingLevel(thinkingLevel);
+        if (endpointId != null && !endpointId.isBlank()) {
+            ModelEndpointEntity chosen = repository.findById(endpointId.trim()).orElse(null);
+            if (chosen != null && chosen.isEnabled() && isKeyReady(chosen)) {
+                return buildResolved(chosen, effort);
+            }
+            log.warn("[LLM] 指定端点 endpointId={} 不存在/未启用/未配 Key，回退至角色 {}", endpointId, fallbackRole);
+        }
+        ResolvedModel direct = findReadyByRole(fallbackRole, effort);
         if (direct != null) {
             return direct;
         }
-        if (role != ModelRole.SMART) {
-            ResolvedModel smartFallback = findReadyByRole(ModelRole.SMART);
+        if (fallbackRole != ModelRole.SMART) {
+            ResolvedModel smartFallback = findReadyByRole(ModelRole.SMART, effort);
             if (smartFallback != null) {
-                log.info("[LLM] role={} 暂无可用端点，回退借用 SMART ({})", role, smartFallback.endpointId());
+                log.info("[LLM] role={} 暂无可用端点，回退借用 SMART ({})", fallbackRole, smartFallback.endpointId());
                 return smartFallback;
             }
         }
-        log.warn("[LLM] role={} 无可用已配置端点，回退至默认 Spring ChatModel", role);
+        log.warn("[LLM] role={} 无可用已配置端点，回退至默认 Spring ChatModel", fallbackRole);
         return new ResolvedModel("spring-default", "default", fallbackChatModel);
     }
 
@@ -234,17 +247,37 @@ public class ModelRouter implements ModelProvider {
         return Optional.empty();
     }
 
-    private ResolvedModel findReadyByRole(ModelRole role) {
+    private ResolvedModel findReadyByRole(ModelRole role, String effort) {
         List<ModelEndpointEntity> candidates =
                 repository.findByRoleAndEnabledTrueOrderByIsDefaultDescPriorityAscIdAsc(role.name());
         for (ModelEndpointEntity ep : candidates) {
             if (isKeyReady(ep)) {
-                ChatModel model = modelCache.computeIfAbsent(ep.getId(), k -> buildChatModel(ep));
-                log.debug("[LLM] role={} -> endpoint={} ({})", role, ep.getId(), ep.getModelName());
-                return new ResolvedModel(ep.getId(), ep.getModelName(), model);
+                return buildResolved(ep, effort);
             }
         }
         return null;
+    }
+
+    private ResolvedModel buildResolved(ModelEndpointEntity ep, String effort) {
+        // 仅当端点声明 supportsThinking=true 时才下发 reasoningEffort，避免纯非推理模型 API 报 400
+        String effectiveEffort = ep.isSupportsThinking() ? effort : null;
+        String cacheKey = ep.getId() + ":" + (effectiveEffort != null ? effectiveEffort : "default");
+        ChatModel model = modelCache.computeIfAbsent(cacheKey, k -> buildChatModel(ep, effectiveEffort));
+        log.debug("[LLM] endpoint={} ({}) reasoningEffort={}", ep.getId(), ep.getModelName(), effectiveEffort);
+        return new ResolvedModel(ep.getId(), ep.getModelName(), model);
+    }
+
+    private void evictModelCache(String endpointId) {
+        String prefix = endpointId + ":";
+        modelCache.keySet().removeIf(k -> k.equals(endpointId) || k.startsWith(prefix));
+    }
+
+    private static String normalizeThinkingLevel(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String norm = raw.trim().toLowerCase();
+        return ("low".equals(norm) || "medium".equals(norm) || "high".equals(norm)) ? norm : null;
     }
 
     public ModelProbeResult probe(String id) {
@@ -286,6 +319,10 @@ public class ModelRouter implements ModelProvider {
     }
 
     private ChatModel buildChatModel(ModelEndpointEntity ep) {
+        return buildChatModel(ep, null);
+    }
+
+    private ChatModel buildChatModel(ModelEndpointEntity ep, String reasoningEffort) {
         String apiKey = resolveApiKey(ep);
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(ep.getBaseUrl())
@@ -293,12 +330,16 @@ public class ModelRouter implements ModelProvider {
                 .completionsPath(ep.getCompletionsPath())
                 .build();
 
+        OpenAiChatOptions.Builder optionsBuilder = OpenAiChatOptions.builder()
+                .model(ep.getModelName())
+                .temperature(0.7);
+        if (reasoningEffort != null) {
+            optionsBuilder.reasoningEffort(reasoningEffort);
+        }
+
         return OpenAiChatModel.builder()
                 .openAiApi(api)
-                .defaultOptions(OpenAiChatOptions.builder()
-                        .model(ep.getModelName())
-                        .temperature(0.7)
-                        .build())
+                .defaultOptions(optionsBuilder.build())
                 .build();
     }
 

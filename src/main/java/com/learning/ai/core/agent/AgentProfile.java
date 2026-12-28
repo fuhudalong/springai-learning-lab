@@ -9,6 +9,11 @@ public record AgentProfile(
         String name,
         ModelRole modelRole,
         String systemPrompt,
-        int maxSteps
+        int maxSteps,
+        String modelEndpointId,
+        String thinkingLevel
 ) {
+    public AgentProfile(String name, ModelRole modelRole, String systemPrompt, int maxSteps) {
+        this(name, modelRole, systemPrompt, maxSteps, null, null);
+    }
 }

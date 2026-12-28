@@ -73,7 +73,12 @@ public class GeoAiController {
 
         Thread.startVirtualThread(() -> {
             try {
-                agentRunService.execute(handle, message, event -> {
+                agentRunService.execute(
+                        handle,
+                        message,
+                        request.modelEndpointId(),
+                        request.thinkingLevel(),
+                        event -> {
                     if (handle.cancelled().get()) {
                         throw new IllegalStateException("任务已取消（客户端断开或超时）");
                     }
