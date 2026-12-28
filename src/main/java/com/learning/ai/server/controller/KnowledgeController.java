@@ -5,6 +5,7 @@ import com.learning.ai.rag.KbCollectionView;
 import com.learning.ai.rag.KbDocumentView;
 import com.learning.ai.rag.KnowledgeBaseService;
 import com.learning.ai.rag.KnowledgeHit;
+import com.learning.ai.rag.TextChunker;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -34,7 +35,9 @@ public class KnowledgeController {
 
     public record CollectionRequest(String name, String description) {}
 
-    public record IngestTextRequest(String title, String content, String sourceType) {}
+    public record IngestTextRequest(String title, String content, String sourceType, Integer maxChars, Integer overlap) {}
+
+    public record PreviewChunksRequest(String content, Integer maxChars, Integer overlap) {}
 
     public record SearchRequest(String query, List<String> kbIds, Integer topK) {}
 
@@ -82,13 +85,20 @@ public class KnowledgeController {
             @RequestBody IngestTextRequest req
     ) {
         try {
-            KbDocumentView doc = kbService.ingestText(kbId, req.title(), req.content(), req.sourceType());
+            KbDocumentView doc = kbService.ingestText(
+                    kbId, req.title(), req.content(), req.sourceType(), req.maxChars(), req.overlap()
+            );
             return ResponseEntity.status(HttpStatus.CREATED).body(doc);
         } catch (IllegalArgumentException ex) {
             return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
         } catch (IllegalStateException ex) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", ex.getMessage()));
         }
+    }
+
+    @PostMapping("/chunks/preview")
+    public List<TextChunker.Chunk> previewChunks(@RequestBody PreviewChunksRequest req) {
+        return kbService.previewChunks(req.content(), req.maxChars(), req.overlap());
     }
 
     @GetMapping("/documents/{docId}/chunks")

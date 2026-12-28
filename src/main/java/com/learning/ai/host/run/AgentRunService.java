@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -66,9 +67,10 @@ public class AgentRunService {
             String message,
             String modelEndpointId,
             String thinkingLevel,
+            List<String> kbIds,
             Consumer<AgentEvent> eventSink
     ) {
-        return execute(handle, message, MainGeoAgent.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, eventSink);
+        return execute(handle, message, MainGeoAgent.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, kbIds, eventSink);
     }
 
     public GeoAgentResponse execute(
@@ -77,6 +79,7 @@ public class AgentRunService {
             int maxSteps,
             String modelEndpointId,
             String thinkingLevel,
+            List<String> kbIds,
             Consumer<AgentEvent> eventSink
     ) {
         try {
@@ -88,6 +91,7 @@ public class AgentRunService {
                     maxSteps,
                     modelEndpointId,
                     thinkingLevel,
+                    kbIds,
                     handle.cancelled()::get,
                     eventSink
             );

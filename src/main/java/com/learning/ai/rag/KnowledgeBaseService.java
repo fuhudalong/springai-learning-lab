@@ -167,9 +167,32 @@ public class KnowledgeBaseService {
     }
 
     /**
-     * 离线建索引：切片 → 分批调 Embedding 模型 → 事务原子落库。
+     * 离线建索引（使用默认切片参数 600 / 80）。
      */
     public KbDocumentView ingestText(String kbId, String title, String content, String sourceType) {
+        return ingestText(kbId, title, content, sourceType, null, null);
+    }
+
+    /**
+     * 仅预览切片切分效果（不调 Embedding API、不落库，供前端调节 maxChars / overlap 实时观察）。
+     */
+    public List<TextChunker.Chunk> previewChunks(String content, Integer maxChars, Integer overlap) {
+        int safeMax = maxChars != null ? Math.max(150, Math.min(maxChars, 2000)) : TextChunker.DEFAULT_MAX_CHARS;
+        int safeOverlap = overlap != null ? Math.max(0, Math.min(overlap, safeMax / 2)) : TextChunker.DEFAULT_OVERLAP;
+        return chunker.split(content, safeMax, safeOverlap);
+    }
+
+    /**
+     * 离线建索引：切片 → 分批调 Embedding 模型 → 事务原子落库。
+     */
+    public KbDocumentView ingestText(
+            String kbId,
+            String title,
+            String content,
+            String sourceType,
+            Integer maxChars,
+            Integer overlap
+    ) {
         getCollectionOrThrow(kbId);
         if (title == null || title.isBlank()) {
             throw new IllegalArgumentException("文档标题不能为空");
@@ -178,7 +201,7 @@ public class KnowledgeBaseService {
             throw new IllegalArgumentException("文档正文不能为空");
         }
 
-        List<TextChunker.Chunk> chunks = chunker.split(content);
+        List<TextChunker.Chunk> chunks = previewChunks(content, maxChars, overlap);
         if (chunks.isEmpty()) {
             throw new IllegalArgumentException("文档正文切片结果为空");
         }

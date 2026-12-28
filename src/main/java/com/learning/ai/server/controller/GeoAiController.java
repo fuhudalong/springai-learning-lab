@@ -78,6 +78,7 @@ public class GeoAiController {
                         message,
                         request.modelEndpointId(),
                         request.thinkingLevel(),
+                        request.kbIds(),
                         event -> {
                     if (handle.cancelled().get()) {
                         throw new IllegalStateException("任务已取消（客户端断开或超时）");
