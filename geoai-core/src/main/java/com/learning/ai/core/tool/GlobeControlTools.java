@@ -1,6 +1,7 @@
 package com.learning.ai.core.tool;
 
-import com.learning.ai.core.model.MapAction;
+import com.learning.ai.core.scene.ScenePatch;
+import com.learning.ai.core.scene.SceneState;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -9,19 +10,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 地球镜头、底图与氛围控制工具集（拆自原 GeoAgentTools，专注视角飞行、换底图、滤镜风格与昼夜光照）。
+ * 地球镜头、底图与氛围控制工具集（通过 4 个正交系统槽位节点 $camera / $basemap / $basemap_filter / $environment 管理）。
  */
 public class GlobeControlTools {
 
     private static final Set<String> SUPPORTED_BASEMAPS = Set.of(
-            "default",
-            "amap_satellite",
-            "amap_road",
-            "osm",
-            "carto_dark",
-            "arcgis_satellite",
-            "tianditu",
-            "custom"
+            "default", "amap_satellite", "amap_road", "osm",
+            "carto_dark", "arcgis_satellite", "tianditu", "custom"
     );
 
     private final SceneActionRecorder recorder;
@@ -39,26 +34,44 @@ public class GlobeControlTools {
             @ToolParam(description = "颜色英文名，如 red、cyan、yellow、orange、lime") String color
     ) {
         String err = recorder.validateCoord(lng, lat);
-        if (err != null) {
-            return err;
-        }
+        if (err != null) return err;
+
         double safeHeight = (height > 0 && height <= 20_000_000) ? height : 50_000;
         String safeLabel = (label == null || label.isBlank()) ? null : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "red" : color.trim();
-        String entityId = (safeLabel != null) ? recorder.nextId("m") : null;
 
-        recorder.record(new MapAction("FLY_TO", entityId, lng, lat, safeHeight, safeLabel, safeColor, null, null));
-        return "已记录飞行指令：" + (safeLabel != null ? safeLabel + " (entityId=" + entityId + ") " : "")
-                + "(" + lng + ", " + lat + ")，高度 " + safeHeight + " 米。";
+        String markerNote = "";
+        if (safeLabel != null) {
+            String markerId = recorder.nextId("m");
+            Map<String, Object> markerSpec = new LinkedHashMap<>();
+            markerSpec.put("lng", lng);
+            markerSpec.put("lat", lat);
+            markerSpec.put("color", safeColor);
+            recorder.record(ScenePatch.upsert(
+                    markerId, "geo.marker", SceneState.DEFAULT_LAYER_ID, safeLabel,
+                    String.format("颜色=%s | coord=(%.4f, %.4f)", safeColor, lng, lat), markerSpec
+            ));
+            markerNote = safeLabel + " (id=" + markerId + ") ";
+        }
+
+        Map<String, Object> camSpec = new LinkedHashMap<>();
+        camSpec.put("lng", lng);
+        camSpec.put("lat", lat);
+        camSpec.put("height", safeHeight);
+        recorder.record(ScenePatch.upsertSystem(
+                "$camera", "sys.camera", "当前视角",
+                String.format("(%.4f, %.4f) 高度 %.0fm", lng, lat, safeHeight), camSpec
+        ));
+        return "已记录飞行指令：" + markerNote + "(" + lng + ", " + lat + ")，高度 " + safeHeight + " 米。";
     }
 
     @Tool(description = "将地图相机复位到默认中国全图视角")
     public String resetView() {
-        recorder.record(new MapAction("RESET_VIEW", null, null, null, null, null, null, null, null));
+        recorder.record(ScenePatch.remove("$camera"));
         return "已记录复位视角指令。";
     }
 
-    @Tool(description = "切换三维地球的底图瓦片数据源。provider 可选 default/amap_satellite/amap_road/osm/carto_dark/arcgis_satellite/tianditu/custom（custom 需传含 {z}/{x}/{y} 的 http/https URL）。")
+    @Tool(description = "切换三维地球的底图瓦片数据源。provider 可选 default/amap_satellite/amap_road/osm/carto_dark/arcgis_satellite/tianditu/custom。")
     public String switchBasemap(
             @ToolParam(description = "底图源标识：default、amap_satellite、amap_road、osm、carto_dark、arcgis_satellite、tianditu、custom") String provider,
             @ToolParam(description = "仅 provider=custom 时必填，包含 {z}/{x}/{y} 的 http(s) 模板地址；其他传空字符串") String customTileUrl
@@ -70,22 +83,19 @@ public class GlobeControlTools {
 
         Map<String, Object> spec = new LinkedHashMap<>();
         spec.put("provider", safeProvider);
-
         if ("custom".equals(safeProvider)) {
             if (customTileUrl == null || customTileUrl.isBlank()) {
-                return "provider=custom 时，customTileUrl 不能为空，请提供包含 {z}/{x}/{y} 的 http(s) 瓦片模板地址。";
+                return "provider=custom 时，customTileUrl 不能为空。";
             }
             String url = customTileUrl.trim();
-            if (!(url.startsWith("http://") || url.startsWith("https://"))) {
-                return "自定义底图 URL 必须以 http:// 或 https:// 开头。";
-            }
-            if (!url.contains("{z}") || !url.contains("{x}") || !url.contains("{y}")) {
-                return "自定义底图 URL 必须是标准 XYZ 模板，需同时包含 {z}、{x}、{y} 占位符，当前值：" + url;
+            if (!(url.startsWith("http://") || url.startsWith("https://"))
+                    || !url.contains("{z}") || !url.contains("{x}") || !url.contains("{y}")) {
+                return "自定义底图 URL 必须是包含 {z}/{x}/{y} 的 http(s) 模板地址：" + url;
             }
             spec.put("customUrl", url);
         }
 
-        recorder.record(new MapAction("SWITCH_BASEMAP", null, null, null, null, safeProvider, null, null, spec));
+        recorder.record(ScenePatch.upsertSystem("$basemap", "sys.basemap", safeProvider, safeProvider, spec));
         return "已切换地球底图源：" + spec;
     }
 
@@ -99,16 +109,16 @@ public class GlobeControlTools {
             @ToolParam(description = "伽马值 0.3~2.5，传 0 用默认值") double gamma
     ) {
         String safeTheme = (theme == null || theme.isBlank()) ? "default" : theme.trim().toLowerCase();
-        Map<String, Object> style = new LinkedHashMap<>();
-        style.put("theme", safeTheme);
-        if (brightness > 0) style.put("brightness", clamp(brightness, 0.2, 2.5));
-        if (contrast > 0) style.put("contrast", clamp(contrast, 0.5, 2.5));
-        if (saturation >= 0) style.put("saturation", clamp(saturation, 0.0, 2.5));
-        if (hue != 0) style.put("hue", clamp(hue, -3.14, 3.14));
-        if (gamma > 0) style.put("gamma", clamp(gamma, 0.3, 2.5));
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("theme", safeTheme);
+        if (brightness > 0) spec.put("brightness", clamp(brightness, 0.2, 2.5));
+        if (contrast > 0) spec.put("contrast", clamp(contrast, 0.5, 2.5));
+        if (saturation >= 0) spec.put("saturation", clamp(saturation, 0.0, 2.5));
+        if (hue != 0) spec.put("hue", clamp(hue, -3.14, 3.14));
+        if (gamma > 0) spec.put("gamma", clamp(gamma, 0.3, 2.5));
 
-        recorder.record(new MapAction("UPDATE_STYLE", null, null, null, null, safeTheme, null, null, style));
-        return "已记录底图配图风格更新指令：theme=" + safeTheme + "，参数=" + style;
+        recorder.record(ScenePatch.upsertSystem("$basemap_filter", "sys.basemap_filter", safeTheme, safeTheme, spec));
+        return "已更新底图滤镜风格：" + spec;
     }
 
     @Tool(description = "动态切换三维地球的环境光照、雾效与大气层（dawn/noon/dusk/midnight）")
@@ -119,17 +129,17 @@ public class GlobeControlTools {
             @ToolParam(description = "是否显示天空大气层光晕") boolean skyAtmosphere
     ) {
         String safeTime = (timeOfDay == null || timeOfDay.isBlank()) ? "noon" : timeOfDay.trim().toLowerCase();
-        Map<String, Object> env = new LinkedHashMap<>();
-        env.put("timeOfDay", safeTime);
-        env.put("enableLighting", enableLighting);
-        env.put("enableFog", enableFog);
-        env.put("skyAtmosphere", skyAtmosphere);
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("timeOfDay", safeTime);
+        spec.put("enableLighting", enableLighting);
+        spec.put("enableFog", enableFog);
+        spec.put("skyAtmosphere", skyAtmosphere);
 
-        recorder.record(new MapAction("SET_ENVIRONMENT", null, null, null, null, safeTime, null, null, env));
-        return "已记录环境氛围更新指令：" + env;
+        recorder.record(ScenePatch.upsertSystem("$environment", "sys.environment", safeTime, safeTime, spec));
+        return "已更新环境氛围：" + spec;
     }
 
-    private double clamp(double value, double min, double max) {
+    private static double clamp(double value, double min, double max) {
         return Math.max(min, Math.min(max, value));
     }
 }

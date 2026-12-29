@@ -3,7 +3,7 @@ package com.learning.ai.core.agent;
 import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.model.AgentEvent;
 import com.learning.ai.core.model.GeoAgentResponse;
-import com.learning.ai.core.model.MapAction;
+import com.learning.ai.core.scene.ScenePatch;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ModelProvider;
 import com.learning.ai.core.protocol.ResolvedModel;
@@ -62,8 +62,8 @@ public class AgentLoop {
             String runId,
             List<Message> initialMessages,
             ToolCallback[] callbacks,
-            Supplier<List<MapAction>> drainPendingActions,
-            Supplier<List<MapAction>> allActionsSupplier,
+            Supplier<List<ScenePatch>> drainPendingPatches,
+            Supplier<List<ScenePatch>> allPatchesSupplier,
             JournalMode journalMode,
             BooleanSupplier isCancelled,
             Consumer<AgentEvent> eventSink
@@ -93,7 +93,7 @@ public class AgentLoop {
         try {
             while (step < safeMaxSteps) {
                 if (ctx.isCancelled()) {
-                    return journal.cancel(step, "before_step", safeGet(allActionsSupplier));
+                    return journal.cancel(step, "before_step", safeGet(allPatchesSupplier));
                 }
                 step++;
                 boolean isFinalStep = (step == safeMaxSteps);
@@ -102,7 +102,7 @@ public class AgentLoop {
                 Prompt requestPrompt = isFinalStep ? buildFinalWrapUpPrompt(prompt) : prompt;
                 ModelStepStreamer.StepOutput out = stepStreamer.streamStep(chatModel, requestPrompt, step, ctx);
                 if (ctx.isCancelled() || out.response() == null) {
-                    return journal.cancel(step, "during_llm_stream", safeGet(allActionsSupplier));
+                    return journal.cancel(step, "during_llm_stream", safeGet(allPatchesSupplier));
                 }
 
                 log.info("[Loop:{}] session={} runId={} step={}/{} model={} firstTokenMs={} llmLatencyMs={} tokens(in={}, out={}, total={})",
@@ -112,20 +112,20 @@ public class AgentLoop {
                 // 停机出口：无需调用工具，或已达最大步数上限 -> 记录思考并完成收尾
                 if (isFinalStep || !out.hasToolCalls()) {
                     journal.recordThinking(step, out.reasoningText(), out.llmLatencyMs(), false);
-                    return journal.complete(step, resolved, out, safeGet(allActionsSupplier));
+                    return journal.complete(step, resolved, out, safeGet(allPatchesSupplier));
                 }
 
                 // 继续行动：先记录调工具前的思考依据，再逐个执行工具调用
                 journal.recordThinking(step, out.combinedThought(), out.llmLatencyMs(), true);
                 if (ctx.isCancelled()) {
-                    return journal.cancel(step, "before_tools", safeGet(allActionsSupplier));
+                    return journal.cancel(step, "before_tools", safeGet(allPatchesSupplier));
                 }
 
                 List<Message> nextHistory = toolExecutor.executeTools(
-                        step, prompt, out.response(), callbackMap, drainPendingActions, ctx, journal
+                        step, prompt, out.response(), callbackMap, drainPendingPatches, ctx, journal
                 );
                 if (ctx.isCancelled()) {
-                    return journal.cancel(step, "during_tools", safeGet(allActionsSupplier));
+                    return journal.cancel(step, "during_tools", safeGet(allPatchesSupplier));
                 }
 
                 prompt = new Prompt(nextHistory, chatOptions);
@@ -133,14 +133,14 @@ public class AgentLoop {
             throw new IllegalStateException("Unreachable: loop always returns when step == safeMaxSteps");
         } catch (RuntimeException ex) {
             if (ctx.isCancelled()) {
-                return journal.cancel(step, "client_disconnected", safeGet(allActionsSupplier));
+                return journal.cancel(step, "client_disconnected", safeGet(allPatchesSupplier));
             }
             journal.fail(step, ex);
             throw ex;
         }
     }
 
-    private static List<MapAction> safeGet(Supplier<List<MapAction>> supplier) {
+    private static List<ScenePatch> safeGet(Supplier<List<ScenePatch>> supplier) {
         return supplier != null ? supplier.get() : List.of();
     }
 

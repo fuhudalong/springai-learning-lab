@@ -1,261 +1,277 @@
 package com.learning.ai.core.scene;
 
-import com.learning.ai.core.model.MapAction;
-
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 后端地图场景唯一真相（Event Sourcing 事件溯源投影）。
+ * 后端地球场景唯一存档（事件溯源状态机，彻底瘦身：只认通用 SceneNode，不硬编码具体地图要素类型）。
  *
- * 核心设计思想：
- * - 不在每条数据库记录里存冗余的整张地图大快照；
- * - 只要按 seq 顺序重放 agent_history 里的 MAP_ACTION，就能 100% 确定性地算出任意时刻的 SceneState；
- * - 既可供 AI 通过 getScene() 看见当前地球上有哪些 entityId，也可生成最小 replayActions 供前端刷新/撤回重建地球。
+ * <h3>核心能力</h3>
+ * <ol>
+ *   <li><b>4 原语永不膨胀</b>：{@code UPSERT / PATCH / REMOVE / CLEAR}，新增建筑/图层/热力图本类 0 改动；</li>
+ *   <li><b>原生图层归属与级联</b>：往新 {@code layerId} 标绘时自动懒创建 {@code layer.vector}；删除图层自动级联删层内要素；</li>
+ *   <li><b>递归 Merge Patch</b>：修改任意 {@code spec} 子属性不丢其余字段，彻底消灭刷新回退 Bug；</li>
+ *   <li><b>分层摘要 + 隐藏层折叠</b>：按图层组织给大模型看的摘要，隐藏图层折叠为 1 行省 Token。</li>
+ * </ol>
  */
 public class SceneState {
 
-    public static final class SceneEntity {
-        private final String entityId;
-        private final String kind; // MARKER | GEOJSON
-        private Double lng;
-        private Double lat;
-        private String label;
-        private String color;
-        private Map<String, Object> geojson;
+    public static final String DEFAULT_LAYER_ID = "layer-default";
+    public static final String MILITARY_LAYER_ID = "layer-military";
 
-        public SceneEntity(
-                String entityId,
-                String kind,
-                Double lng,
-                Double lat,
-                String label,
-                String color,
-                Map<String, Object> geojson
-        ) {
-            this.entityId = entityId;
-            this.kind = kind;
-            this.lng = lng;
-            this.lat = lat;
-            this.label = label;
-            this.color = color;
-            this.geojson = geojson;
-        }
+    private static final int MAX_ENTITIES_PER_LAYER_SUMMARY = 25;
 
-        public String getEntityId() { return entityId; }
-        public String getKind() { return kind; }
-        public Double getLng() { return lng; }
-        public Double getLat() { return lat; }
-        public String getLabel() { return label; }
-        public String getColor() { return color; }
-        public Map<String, Object> getGeojson() { return geojson; }
-        public void setLabel(String label) { this.label = label; }
-        public void setColor(String color) { this.color = color; }
-    }
-
-    public record CameraView(double lng, double lat, double height) {
-    }
-
-    private final Map<String, SceneEntity> entities = new LinkedHashMap<>();
-    private Map<String, Object> basemapSource;
-    private Map<String, Object> basemapStyle;
-    private Map<String, Object> environment;
-    private CameraView camera;
+    private final Map<String, SceneNode> nodes = new LinkedHashMap<>();
 
     public static SceneState empty() {
         return new SceneState();
     }
 
-    /**
-     * 从有序 MapAction 事件流确定性重放出完整 SceneState。
-     */
-    public static SceneState replay(List<MapAction> actions) {
+    public static SceneState replay(List<ScenePatch> patches) {
         SceneState state = new SceneState();
-        if (actions != null) {
-            for (MapAction action : actions) {
-                state.apply(action);
+        if (patches != null) {
+            for (ScenePatch patch : patches) {
+                state.apply(patch);
             }
         }
         return state;
     }
 
-    public void apply(MapAction a) {
-        if (a == null || a.action() == null) {
+    public void apply(ScenePatch p) {
+        if (p == null || p.op() == null) {
             return;
         }
-        switch (a.action()) {
-            case "FLY_TO" -> {
-                if (a.lng() != null && a.lat() != null) {
-                    this.camera = new CameraView(a.lng(), a.lat(), a.height() != null ? a.height() : 50_000);
-                    if (a.label() != null && !a.label().isBlank() && a.entityId() != null) {
-                        entities.put(a.entityId(), new SceneEntity(
-                                a.entityId(), "MARKER", a.lng(), a.lat(), a.label(),
-                                a.color() != null ? a.color() : "red", null
-                        ));
-                    }
-                }
-            }
-            case "ADD_MARKER" -> {
-                if (a.lng() != null && a.lat() != null && a.entityId() != null) {
-                    entities.put(a.entityId(), new SceneEntity(
-                            a.entityId(), "MARKER", a.lng(), a.lat(),
-                            a.label() != null ? a.label() : "标注点",
-                            a.color() != null ? a.color() : "yellow",
-                            null
-                    ));
-                }
-            }
-            case "ADD_GEOJSON" -> {
-                if (a.geojson() != null && a.entityId() != null) {
-                    entities.put(a.entityId(), new SceneEntity(
-                            a.entityId(), "GEOJSON", null, null,
-                            a.label() != null ? a.label() : "矢量图形",
-                            a.color() != null ? a.color() : "cyan",
-                            a.geojson()
-                    ));
-                }
-            }
-            case "UPDATE_ENTITY" -> {
-                if (a.entityId() != null && entities.containsKey(a.entityId())) {
-                    SceneEntity existing = entities.get(a.entityId());
-                    if (a.color() != null && !a.color().isBlank()) {
-                        existing.setColor(a.color());
-                    }
-                    if (a.label() != null && !a.label().isBlank()) {
-                        existing.setLabel(a.label());
-                    }
-                }
-            }
-            case "REMOVE_ENTITY" -> {
-                if (a.entityId() != null) {
-                    entities.remove(a.entityId());
-                }
-            }
-            case "SWITCH_BASEMAP" -> {
-                if (a.style() != null) {
-                    this.basemapSource = new LinkedHashMap<>(a.style());
-                }
-            }
-            case "UPDATE_STYLE" -> {
-                if (a.style() != null) {
-                    this.basemapStyle = new LinkedHashMap<>(a.style());
-                }
-            }
-            case "SET_ENVIRONMENT" -> {
-                if (a.style() != null) {
-                    this.environment = new LinkedHashMap<>(a.style());
-                }
-            }
-            case "CLEAR_MARKERS" -> entities.clear();
-            case "RESET_VIEW" -> this.camera = null;
-            default -> {
-                // 忽略未知动作
-            }
+        switch (p.op()) {
+            case UPSERT -> applyUpsert(p);
+            case PATCH -> applyPatch(p);
+            case REMOVE -> applyRemove(p.id());
+            case CLEAR -> applyClear(p.layerId());
         }
     }
 
-    public boolean hasEntity(String entityId) {
-        return entityId != null && entities.containsKey(entityId);
+    private void applyUpsert(ScenePatch p) {
+        if (p.id() == null || p.id().isBlank() || p.kind() == null || p.kind().isBlank()) {
+            return;
+        }
+        String id = p.id().trim();
+        String kind = p.kind().trim();
+        String effectiveLayerId = null;
+
+        // 既不是 "$" 系统槽位，也不是 "layer.*" 图层容器 -> 普通地图要素，自动归属并确保目标矢量图层存在
+        if (!id.startsWith("$") && !kind.startsWith("layer.")) {
+            effectiveLayerId = (p.layerId() == null || p.layerId().isBlank())
+                    ? DEFAULT_LAYER_ID
+                    : p.layerId().trim();
+            ensureVectorLayerExists(effectiveLayerId);
+        }
+
+        Map<String, Object> specCopy = p.spec() != null ? deepCopyMap(p.spec()) : new LinkedHashMap<>();
+        nodes.put(id, new SceneNode(
+                id,
+                kind,
+                effectiveLayerId,
+                p.name() != null && !p.name().isBlank() ? p.name().trim() : id,
+                p.summary(),
+                specCopy
+        ));
     }
 
-    public SceneEntity getEntity(String entityId) {
-        return entityId != null ? entities.get(entityId) : null;
+    private void applyPatch(ScenePatch p) {
+        if (p.id() == null || !nodes.containsKey(p.id())) {
+            return;
+        }
+        SceneNode old = nodes.get(p.id());
+        String nextLayerId = old.layerId();
+        if (!old.isSystemSlot() && !old.isLayer() && p.layerId() != null && !p.layerId().isBlank()) {
+            nextLayerId = p.layerId().trim();
+            ensureVectorLayerExists(nextLayerId);
+        }
+        String nextName = (p.name() != null && !p.name().isBlank()) ? p.name().trim() : old.name();
+        String nextSummary = (p.summary() != null && !p.summary().isBlank()) ? p.summary().trim() : old.summary();
+        Map<String, Object> mergedSpec = deepMergeMap(old.spec(), p.spec());
+
+        nodes.put(old.id(), new SceneNode(old.id(), old.kind(), nextLayerId, nextName, nextSummary, mergedSpec));
     }
 
-    public Map<String, SceneEntity> getEntities() {
-        return Map.copyOf(entities);
+    private void applyRemove(String id) {
+        if (id == null || id.isBlank()) {
+            return;
+        }
+        SceneNode removed = nodes.remove(id.trim());
+        if (removed != null && removed.isLayer()) {
+            // 删除图层节点时，级联删除归属该图层的全部要素节点
+            nodes.values().removeIf(n -> id.trim().equals(n.layerId()));
+        }
     }
 
-    public Map<String, Object> getBasemapSource() {
-        return basemapSource;
+    private void applyClear(String layerId) {
+        if (layerId != null && !layerId.isBlank()) {
+            String target = layerId.trim();
+            nodes.values().removeIf(n -> target.equals(n.layerId()));
+            return;
+        }
+        // 清空全图非系统节点（保留 $basemap / $basemap_filter / $environment / $camera）
+        nodes.values().removeIf(n -> !n.isSystemSlot());
     }
 
-    public Map<String, Object> getBasemapStyle() {
-        return basemapStyle;
+    private void ensureVectorLayerExists(String layerId) {
+        if (nodes.containsKey(layerId)) {
+            return;
+        }
+        String displayName = switch (layerId) {
+            case DEFAULT_LAYER_ID -> "默认标注层";
+            case MILITARY_LAYER_ID -> "军事态势层";
+            default -> layerId;
+        };
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("visible", true);
+        spec.put("opacity", 1.0);
+        nodes.put(layerId, new SceneNode(layerId, "layer.vector", null, displayName, "矢量图层", spec));
     }
 
-    public Map<String, Object> getEnvironment() {
-        return environment;
+    public boolean hasNode(String id) {
+        return id != null && nodes.containsKey(id);
     }
 
-    public CameraView getCamera() {
-        return camera;
+    public SceneNode getNode(String id) {
+        return id != null ? nodes.get(id) : null;
+    }
+
+    public boolean hasLayer(String layerId) {
+        SceneNode n = getNode(layerId);
+        return n != null && n.isLayer();
     }
 
     /**
-     * 生成给前端 Cesium 从零重建地球用的最小动作列表（用于页面刷新、切换会话、撤回回放）。
+     * 输出当前场景完整存档（系统槽位 → 图层节点 → 要素节点有序排列，供前端声明式一次性同步）。
      */
-    public List<MapAction> toReplayActions() {
-        List<MapAction> replay = new ArrayList<>();
-        replay.add(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null, null));
-
-        // 先恢复底图瓦片源，再叠加滤镜（因为切换瓦片图层会新建 ImageryLayer）
-        if (basemapSource != null) {
-            replay.add(new MapAction("SWITCH_BASEMAP", null, null, null, null, null, null, null, basemapSource));
-        } else {
-            replay.add(new MapAction("SWITCH_BASEMAP", null, null, null, null, "default", null, null, Map.of("provider", "default")));
-        }
-
-        if (basemapStyle != null) {
-            replay.add(new MapAction("UPDATE_STYLE", null, null, null, null, null, null, null, basemapStyle));
-        } else {
-            replay.add(new MapAction("UPDATE_STYLE", null, null, null, null, "default", null, null, Map.of("theme", "default")));
-        }
-
-        if (environment != null) {
-            replay.add(new MapAction("SET_ENVIRONMENT", null, null, null, null, null, null, null, environment));
-        } else {
-            replay.add(new MapAction("SET_ENVIRONMENT", null, null, null, null, "noon", null, null,
-                    Map.of("timeOfDay", "noon", "enableLighting", false, "enableFog", true, "skyAtmosphere", true)));
-        }
-
-        for (SceneEntity e : entities.values()) {
-            if ("MARKER".equals(e.getKind())) {
-                replay.add(new MapAction("ADD_MARKER", e.getEntityId(), e.getLng(), e.getLat(), null, e.getLabel(), e.getColor(), null, null));
-            } else if ("GEOJSON".equals(e.getKind())) {
-                replay.add(new MapAction("ADD_GEOJSON", e.getEntityId(), null, null, null, e.getLabel(), e.getColor(), e.getGeojson(), null));
+    public List<SceneNode> snapshot() {
+        List<SceneNode> sys = new ArrayList<>();
+        List<SceneNode> layers = new ArrayList<>();
+        List<SceneNode> features = new ArrayList<>();
+        for (SceneNode n : nodes.values()) {
+            if (n.isSystemSlot()) {
+                sys.add(n);
+            } else if (n.isLayer()) {
+                layers.add(n);
+            } else {
+                features.add(n);
             }
         }
-
-        if (camera != null) {
-            replay.add(new MapAction("FLY_TO", null, camera.lng(), camera.lat(), camera.height(), null, null, null, null));
-        } else {
-            replay.add(new MapAction("RESET_VIEW", null, null, null, null, null, null, null, null));
-        }
-        return replay;
+        List<SceneNode> ordered = new ArrayList<>(nodes.size());
+        ordered.addAll(sys);
+        ordered.addAll(layers);
+        ordered.addAll(features);
+        return List.copyOf(ordered);
     }
 
     /**
-     * 生成给大模型阅读的精简场景摘要（供 getScene 工具返回）。
+     * 生成按图层分组的精简场景摘要（供 getScene 与上下文注入；隐藏图层自动折叠成 1 行省 Token）。
      */
     public String toSummaryText() {
         StringBuilder sb = new StringBuilder();
-        sb.append("当前地球场景实体数：").append(entities.size()).append("\n");
-        for (SceneEntity e : entities.values()) {
-            sb.append("- entityId=").append(e.getEntityId())
-                    .append(" | type=").append(e.getKind())
-                    .append(" | label=").append(e.getLabel())
-                    .append(" | color=").append(e.getColor());
-            if (e.getLng() != null && e.getLat() != null) {
-                sb.append(" | coord=(").append(e.getLng()).append(", ").append(e.getLat()).append(")");
+        SceneNode basemap = nodes.get("$basemap");
+        SceneNode filter = nodes.get("$basemap_filter");
+        SceneNode env = nodes.get("$environment");
+        SceneNode cam = nodes.get("$camera");
+
+        sb.append("底图：").append(basemap != null ? basemap.name() : "默认底图");
+        if (filter != null && filter.summary() != null) {
+            sb.append("（滤镜: ").append(filter.summary()).append("）");
+        }
+        sb.append(" | 环境：").append(env != null && env.summary() != null ? env.summary() : "正午默认");
+        if (cam != null && cam.summary() != null) {
+            sb.append(" | 镜头：").append(cam.summary());
+        }
+        sb.append("\n");
+
+        List<SceneNode> layers = nodes.values().stream().filter(SceneNode::isLayer).toList();
+        if (layers.isEmpty()) {
+            sb.append("当前地球无标绘图层与要素。");
+            return sb.toString().trim();
+        }
+
+        Map<String, List<SceneNode>> featuresByLayer = new LinkedHashMap<>();
+        for (SceneNode layer : layers) {
+            featuresByLayer.put(layer.id(), new ArrayList<>());
+        }
+        for (SceneNode node : nodes.values()) {
+            if (!node.isSystemSlot() && !node.isLayer()) {
+                String lid = node.layerId() != null ? node.layerId() : DEFAULT_LAYER_ID;
+                featuresByLayer.computeIfAbsent(lid, k -> new ArrayList<>()).add(node);
+            }
+        }
+
+        sb.append("图层数：").append(layers.size()).append("\n");
+        for (SceneNode layer : layers) {
+            List<SceneNode> children = featuresByLayer.getOrDefault(layer.id(), List.of());
+            boolean visible = layer.isVisible();
+            sb.append("▸ 图层 [").append(layer.id()).append("] ").append(layer.name())
+                    .append(" (").append(layer.kind())
+                    .append(", ").append(visible ? "可见" : "已隐藏")
+                    .append(", 透明度=").append(String.format("%.1f", layer.opacity()))
+                    .append(", 要素数=").append(children.size()).append(")");
+            if (!visible && !children.isEmpty()) {
+                sb.append(" [已隐藏折叠]\n");
+                continue;
             }
             sb.append("\n");
-        }
-        if (basemapSource != null) {
-            sb.append("当前底图源：").append(basemapSource).append("\n");
-        }
-        if (basemapStyle != null) {
-            sb.append("当前底图风格：").append(basemapStyle).append("\n");
-        }
-        if (environment != null) {
-            sb.append("当前环境氛围：").append(environment).append("\n");
-        }
-        if (camera != null) {
-            sb.append("当前镜头：(").append(camera.lng()).append(", ").append(camera.lat())
-                    .append(")，高度 ").append(camera.height()).append(" 米\n");
+            int shown = 0;
+            for (SceneNode child : children) {
+                if (shown >= MAX_ENTITIES_PER_LAYER_SUMMARY) {
+                    sb.append("  ... 其余 ").append(children.size() - shown).append(" 个要素已省略\n");
+                    break;
+                }
+                sb.append("  - id=").append(child.id())
+                        .append(" | kind=").append(child.kind())
+                        .append(" | name=").append(child.name());
+                if (child.summary() != null && !child.summary().isBlank()) {
+                    sb.append(" | ").append(child.summary());
+                }
+                sb.append("\n");
+                shown++;
+            }
         }
         return sb.toString().trim();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> deepCopyMap(Map<String, Object> src) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : src.entrySet()) {
+            Object v = e.getValue();
+            if (v instanceof Map<?, ?> m) {
+                out.put(e.getKey(), deepCopyMap((Map<String, Object>) m));
+            } else if (v instanceof List<?> l) {
+                out.put(e.getKey(), new ArrayList<>(l));
+            } else {
+                out.put(e.getKey(), v);
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> deepMergeMap(Map<String, Object> base, Map<String, Object> patch) {
+        Map<String, Object> merged = base != null ? deepCopyMap(base) : new LinkedHashMap<>();
+        if (patch == null) {
+            return merged;
+        }
+        for (Map.Entry<String, Object> e : patch.entrySet()) {
+            Object pv = e.getValue();
+            Object bv = merged.get(e.getKey());
+            if (pv instanceof Map<?, ?> pm && bv instanceof Map<?, ?> bm) {
+                merged.put(e.getKey(), deepMergeMap((Map<String, Object>) bm, (Map<String, Object>) pm));
+            } else if (pv instanceof Map<?, ?> pm) {
+                merged.put(e.getKey(), deepCopyMap((Map<String, Object>) pm));
+            } else if (pv instanceof List<?> pl) {
+                merged.put(e.getKey(), new ArrayList<>(pl));
+            } else {
+                merged.put(e.getKey(), pv);
+            }
+        }
+        return merged;
     }
 }

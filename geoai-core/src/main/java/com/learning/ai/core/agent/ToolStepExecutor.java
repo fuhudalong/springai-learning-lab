@@ -2,7 +2,7 @@ package com.learning.ai.core.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.learning.ai.core.context.ContextProjector;
-import com.learning.ai.core.model.MapAction;
+import com.learning.ai.core.scene.ScenePatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -63,7 +63,7 @@ final class ToolStepExecutor {
             Prompt currentPrompt,
             ChatResponse chatResponse,
             Map<String, ToolCallback> callbackMap,
-            Supplier<List<MapAction>> drainPendingActions,
+            Supplier<List<ScenePatch>> drainPendingPatches,
             RunContext ctx,
             RunJournal journal
     ) {
@@ -110,11 +110,11 @@ final class ToolStepExecutor {
             }
 
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-            // 消费式取出本次工具新产生的地图动作（无任何具体工具名特判）
-            List<MapAction> deltaActions = drainPendingActions != null ? drainPendingActions.get() : List.of();
+            // 消费式取出本次工具新产生的场景变更补丁（无任何具体工具名特判）
+            List<ScenePatch> deltaPatches = drainPendingPatches != null ? drainPendingPatches.get() : List.of();
 
-            // 每完成 1 个工具调用，立刻落库并把新增地图动作推给前端 Cesium
-            journal.recordToolResult(step, toolName, summaryForHistory, durationMs, deltaActions);
+            // 每完成 1 个工具调用，立刻落库并把新增场景变更推给前端 Cesium
+            journal.recordToolResult(step, toolName, summaryForHistory, durationMs, deltaPatches);
             responses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, responseForModel));
         }
 

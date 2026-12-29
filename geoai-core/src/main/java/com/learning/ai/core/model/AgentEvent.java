@@ -1,14 +1,13 @@
 package com.learning.ai.core.model;
 
+import com.learning.ai.core.scene.ScenePatch;
+
 import java.util.List;
 
 /**
  * 显式 Agent 核心循环向外发射的结构化事件契约（前后端 SSE 一一对应）。
  *
- * 新增流式思考与打字机事件：
- * - thinking_delta：推理模型（reasoning_content / <think>）实时吐出的思考增量片段（存放在 result）
- * - thinking：单步完整思考结论（存放在 result；若 tool="pre_tool" 表示该步随后转入工具调用，前端清空正文草稿区）
- * - text_delta：模型正文实时打字机增量片段（存放在 reply）
+ * <p>场景变更统一通过 {@code patches}（4 原语 {@link ScenePatch}）下发，彻底取代旧的膨胀动作协议。</p>
  */
 public record AgentEvent(
         String type,
@@ -20,12 +19,12 @@ public record AgentEvent(
         String result,
         Long durationMs,
         String reply,
-        List<MapAction> actions,
+        List<ScenePatch> patches,
         String agent
 ) {
     /** 附加当前发射该事件的智能体名称（main / vision-inspector 等），便于前端缩进与徽章区分 */
     public AgentEvent withAgent(String agentName) {
-        return new AgentEvent(type, seq, step, maxSteps, tool, args, result, durationMs, reply, actions, agentName);
+        return new AgentEvent(type, seq, step, maxSteps, tool, args, result, durationMs, reply, patches, agentName);
     }
 
     public static AgentEvent stepStart(int step, int maxSteps) {
@@ -76,13 +75,13 @@ public record AgentEvent(
             String tool,
             String result,
             long durationMs,
-            List<MapAction> actions
+            List<ScenePatch> patches
     ) {
-        return new AgentEvent("tool_result", null, step, maxSteps, tool, null, result, durationMs, null, actions, null);
+        return new AgentEvent("tool_result", null, step, maxSteps, tool, null, result, durationMs, null, patches, null);
     }
 
-    public static AgentEvent finalReply(Long seq, int stepsUsed, int maxSteps, String reply, List<MapAction> actions) {
-        return new AgentEvent("final", seq, stepsUsed, maxSteps, null, null, null, null, reply, actions, null);
+    public static AgentEvent finalReply(Long seq, int stepsUsed, int maxSteps, String reply, List<ScenePatch> patches) {
+        return new AgentEvent("final", seq, stepsUsed, maxSteps, null, null, null, null, reply, patches, null);
     }
 
     public static AgentEvent error(String message) {

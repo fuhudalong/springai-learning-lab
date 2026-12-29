@@ -17,6 +17,7 @@ import com.learning.ai.core.scene.SceneState;
 import com.learning.ai.core.tool.ClientMapTools;
 import com.learning.ai.core.tool.EntityPlotTools;
 import com.learning.ai.core.tool.GlobeControlTools;
+import com.learning.ai.core.tool.LayerTools;
 import com.learning.ai.core.tool.MilitaryPlotTools;
 import com.learning.ai.core.tool.PlanTools;
 import com.learning.ai.core.tool.SceneActionRecorder;
@@ -50,10 +51,10 @@ public class MainGeoAgent {
             1. 普通问答直接用简洁中文回复，不要调用工具。
             2. 涉及地图操作时，必须直接发起真实 Tool Call；严禁在正文里输出伪造的 JSON 或先写操作计划。
             3. 查地名坐标优先用 geocode 获取真实 WGS84 经纬度，不要凭记忆编造。
-            4. 修改或删除已有要素时，优先使用下方【当前地球实时状态摘要】中的 entityId。
+            4. 修改或删除已有要素/图层时，优先使用下方【当前地球实时状态摘要】中的 id 或 layerId。
             5. 遇到 3 步以上的复杂空间任务时，可先调用 updatePlan 列出步骤并在推进时更新状态。
             6. 当用户 @ 指定了知识库、询问私有文档/历史战史，或要求按资料画地图态势图时，先调用 searchKnowledge 检索原文，再结合 geocode 与标绘工具作图；回答时标注引用文档名与章节，查不到就直说别编。
-            7. 绘制军事态势图/作战计划图/战役推演图时，优先使用军标工具：drawAttackArrow（进攻箭头）、drawTacticalZone（防线/集结区/合围圈）、addMilitaryUnit（红/蓝方部队、指挥所、渡口与目标军标），红方用 red，蓝方用 blue。
+            7. 绘制军事态势图/作战计划图/多主题标绘时，善用图层工具（upsertLayer/updateLayer/removeLayer/clearLayer）按阵营或专题分图层（如红方 layer-red、蓝方 layer-blue），并在标绘工具（drawAttackArrow/drawTacticalZone/addMilitaryUnit/addMarker 等）传入对应 layerId；红方用 red，蓝方用 blue。
             8. 工具执行完毕后，用简洁中文总结结果。
             """;
 
@@ -101,9 +102,10 @@ public class MainGeoAgent {
         SceneState sceneState = historyStore.rebuildSceneState(sessionId);
         historyStore.appendEvent(sessionId, runId, RunStatus.RUNNING, HistoryEventType.USER_MESSAGE, userInput, Map.of());
 
-        // 2. 组装全量工具池（实体标绘 + 地球控制 + 进度清单 + 地理编码 + 双向工具 + 视觉质检子智能体）
+        // 2. 组装全量工具池（图层管理 + 实体标绘 + 军标标绘 + 地球控制 + 进度清单 + 地理编码 + 知识库 + 双向工具 + 视觉质检子智能体）
         SceneActionRecorder recorder = new SceneActionRecorder(sceneState);
         List<Object> allTools = new ArrayList<>();
+        allTools.add(new LayerTools(recorder));
         allTools.add(new EntityPlotTools(recorder));
         allTools.add(new MilitaryPlotTools(recorder));
         allTools.add(new GlobeControlTools(recorder));
@@ -151,8 +153,8 @@ public class MainGeoAgent {
                 runId,
                 initialMessages,
                 mainCallbacks,
-                recorder::drainPendingActions,
-                recorder::getActions,
+                recorder::drainPendingPatches,
+                recorder::getPatches,
                 JournalMode.FULL,
                 isCancelled,
                 eventSink

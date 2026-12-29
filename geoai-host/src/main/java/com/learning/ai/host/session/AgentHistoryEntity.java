@@ -14,7 +14,7 @@ import java.util.Map;
  * agent_history 表的 JPA 实体（线性事件日志，对应 sql/02_memory_and_sessions.sql）。
  *
  * 当前阶段只走线性 seq（不做分支与逻辑作废，保留表列供后续扩展）。
- * 通过按 seq 升序重放所有 MAP_ACTION 事件，即可 100% 确定性地重建任意时刻的 SceneState。
+ * 通过按 seq 升序重放所有 SCENE_PATCH 事件，即可 100% 确定性地重建任意时刻的 SceneState。
  */
 @Entity
 @Table(name = "agent_history")

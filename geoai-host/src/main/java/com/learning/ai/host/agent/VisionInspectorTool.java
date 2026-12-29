@@ -53,7 +53,8 @@ public class VisionInspectorTool {
             "inspectMapScreenshot",
             "flyTo",
             "updateBasemapStyle",
-            "setEnvironment"
+            "setEnvironment",
+            "updateLayer"
     );
 
     private final AgentLoop agentLoop;
@@ -111,8 +112,8 @@ public class VisionInspectorTool {
                 runId,
                 isolatedMessages,
                 childCallbacks,
-                recorder::drainPendingActions,
-                recorder::getActions,
+                recorder::drainPendingPatches,
+                recorder::getPatches,
                 JournalMode.ACTIONS_ONLY,
                 isCancelled,
                 eventSink

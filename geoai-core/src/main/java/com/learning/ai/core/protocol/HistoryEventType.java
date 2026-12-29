@@ -8,7 +8,7 @@ public enum HistoryEventType {
     THINKING,
     TOOL_CALL,
     TOOL_RESULT,
-    MAP_ACTION,
+    SCENE_PATCH,
     FINAL;
 
     public static HistoryEventType fromDbValue(String raw) {

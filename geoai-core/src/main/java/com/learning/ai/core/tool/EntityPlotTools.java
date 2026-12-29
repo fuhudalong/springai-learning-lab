@@ -1,6 +1,8 @@
 package com.learning.ai.core.tool;
 
-import com.learning.ai.core.model.MapAction;
+import com.learning.ai.core.scene.SceneNode;
+import com.learning.ai.core.scene.ScenePatch;
+import com.learning.ai.core.scene.SceneState;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -10,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 地图实体标绘与测距工具集（拆自原 GeoAgentTools，专注点/线/面、查改删与球面测距）。
+ * 常规地图要素标绘与测距工具集（点、线、面、改删清与球面测距，支持指定 layerId 归属图层）。
  */
 public class EntityPlotTools {
 
@@ -22,7 +24,7 @@ public class EntityPlotTools {
         this.recorder = recorder;
     }
 
-    @Tool(description = "查看当前三维地球上已有的全部标绘实体（含 entityId、名称、颜色、坐标）、底图风格与环境氛围。")
+    @Tool(description = "查看当前三维地球上全部图层、标绘要素（含 id、名称、颜色、坐标）、底图与环境。")
     public String getScene() {
         return recorder.sceneState().toSummaryText();
     }
@@ -32,7 +34,8 @@ public class EntityPlotTools {
             @ToolParam(description = "经度，范围 -180 到 180") double lng,
             @ToolParam(description = "纬度，范围 -90 到 90") double lat,
             @ToolParam(description = "标注点名称") String label,
-            @ToolParam(description = "颜色英文名，如 red、cyan、yellow、orange、lime") String color
+            @ToolParam(description = "颜色英文名或十六进制，如 red、cyan、yellow、orange、lime") String color,
+            @ToolParam(description = "可选：归属图层 ID，不传归入默认层 layer-default", required = false) String layerId
     ) {
         String err = recorder.validateCoord(lng, lat);
         if (err != null) {
@@ -40,66 +43,62 @@ public class EntityPlotTools {
         }
         String safeLabel = (label == null || label.isBlank()) ? "标注点" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "yellow" : color.trim();
-        String entityId = recorder.nextId("m");
+        String targetLayer = recorder.resolveLayerId(layerId, SceneState.DEFAULT_LAYER_ID);
+        String id = recorder.nextId("m");
 
-        recorder.record(new MapAction("ADD_MARKER", entityId, lng, lat, null, safeLabel, safeColor, null, null));
-        return "已记录标注点指令：" + safeLabel + " (entityId=" + entityId + ", " + lng + ", " + lat + ")，颜色 " + safeColor + "。";
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("lng", lng);
+        spec.put("lat", lat);
+        spec.put("color", safeColor);
+
+        String summary = String.format("颜色=%s | coord=(%.4f, %.4f)", safeColor, lng, lat);
+        recorder.record(ScenePatch.upsert(id, "geo.marker", targetLayer, safeLabel, summary, spec));
+        return "已标注「" + safeLabel + "」(id=" + id + ", layer=" + targetLayer + ", " + lng + ", " + lat + ")。";
     }
 
-    @Tool(description = "在两点之间绘制一条折线连线（底层生成标准 GeoJSON LineString）")
+    @Tool(description = "在两点之间绘制一条折线连线")
     public String drawLine(
             @ToolParam(description = "起点经度，范围 -180 到 180") double startLng,
             @ToolParam(description = "起点纬度，范围 -90 到 90") double startLat,
             @ToolParam(description = "终点经度，范围 -180 到 180") double endLng,
             @ToolParam(description = "终点纬度，范围 -90 到 90") double endLat,
             @ToolParam(description = "连线名称或说明") String label,
-            @ToolParam(description = "线条颜色英文名，如 cyan、red、yellow、orange、lime") String color
+            @ToolParam(description = "线条颜色，如 cyan、red、yellow、orange、lime") String color,
+            @ToolParam(description = "可选：归属图层 ID，不传归入默认层 layer-default", required = false) String layerId
     ) {
         String err1 = recorder.validateCoord(startLng, startLat);
-        if (err1 != null) {
-            return "起点参数无效：" + err1;
-        }
+        if (err1 != null) return "起点参数无效：" + err1;
         String err2 = recorder.validateCoord(endLng, endLat);
-        if (err2 != null) {
-            return "终点参数无效：" + err2;
-        }
+        if (err2 != null) return "终点参数无效：" + err2;
 
         String safeLabel = (label == null || label.isBlank()) ? "连线" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "cyan" : color.trim();
-        String entityId = recorder.nextId("g");
+        String targetLayer = recorder.resolveLayerId(layerId, SceneState.DEFAULT_LAYER_ID);
+        String id = recorder.nextId("g");
 
-        Map<String, Object> geometry = new LinkedHashMap<>();
-        geometry.put("type", "LineString");
-        geometry.put("coordinates", List.of(
-                List.of(startLng, startLat),
-                List.of(endLng, endLat)
-        ));
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("coordinates", List.of(List.of(startLng, startLat), List.of(endLng, endLat)));
+        spec.put("color", safeColor);
+        spec.put("width", 4);
+        spec.put("dashed", false);
 
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("entityId", entityId);
-        properties.put("name", safeLabel);
-        properties.put("color", safeColor);
-
-        Map<String, Object> feature = new LinkedHashMap<>();
-        feature.put("type", "Feature");
-        feature.put("geometry", geometry);
-        feature.put("properties", properties);
-
-        recorder.record(new MapAction("ADD_GEOJSON", entityId, null, null, null, safeLabel, safeColor, feature, null));
-        return "已记录画线指令：" + safeLabel + " (entityId=" + entityId + ")，从 ("
-                + startLng + ", " + startLat + ") 到 (" + endLng + ", " + endLat + ")。";
+        String summary = String.format("颜色=%s | (%.3f, %.3f)→(%.3f, %.3f)", safeColor, startLng, startLat, endLng, endLat);
+        recorder.record(ScenePatch.upsert(id, "geo.line", targetLayer, safeLabel, summary, spec));
+        return "已绘制连线「" + safeLabel + "」(id=" + id + ", layer=" + targetLayer + ")。";
     }
 
-    @Tool(description = "在地图上绘制一个多边形区域（底层生成标准 GeoJSON Polygon），适合圈定城市/湖泊/警戒区")
+    @Tool(description = "在地图上绘制一个多边形区域，适合圈定城市/湖泊/警戒区")
     public String drawPolygon(
-            @ToolParam(description = "顶点经纬度数组，至少 3 个点，每个元素为 [lng, lat]，无需重复首尾点") List<List<Double>> coordinates,
+            @ToolParam(description = "顶点经纬度数组，至少 3 个点，每个元素为 [lng, lat]") List<List<Double>> coordinates,
             @ToolParam(description = "区域名称") String label,
-            @ToolParam(description = "区域颜色英文名，如 cyan、red、yellow、orange、lime") String color
+            @ToolParam(description = "区域颜色，如 cyan、red、yellow、orange、lime") String color,
+            @ToolParam(description = "可选：归属图层 ID，不传归入默认层 layer-default", required = false) String layerId
     ) {
         if (coordinates == null || coordinates.size() < 3) {
             return "多边形参数无效：至少需要 3 个 [lng, lat] 顶点。";
         }
         List<List<Double>> ring = new ArrayList<>();
+        double sumLng = 0, sumLat = 0;
         for (List<Double> pt : coordinates) {
             if (pt == null || pt.size() < 2) {
                 return "多边形参数无效：每个顶点必须包含 [lng, lat]。";
@@ -107,75 +106,75 @@ public class EntityPlotTools {
             double lng = pt.get(0);
             double lat = pt.get(1);
             String err = recorder.validateCoord(lng, lat);
-            if (err != null) {
-                return "多边形顶点无效：" + err;
-            }
+            if (err != null) return "多边形顶点无效：" + err;
             ring.add(List.of(lng, lat));
-        }
-        List<Double> first = ring.get(0);
-        List<Double> last = ring.get(ring.size() - 1);
-        if (!first.get(0).equals(last.get(0)) || !first.get(1).equals(last.get(1))) {
-            ring.add(List.of(first.get(0), first.get(1)));
+            sumLng += lng;
+            sumLat += lat;
         }
 
         String safeLabel = (label == null || label.isBlank()) ? "区域" : label.trim();
         String safeColor = (color == null || color.isBlank()) ? "cyan" : color.trim();
-        String entityId = recorder.nextId("g");
+        String targetLayer = recorder.resolveLayerId(layerId, SceneState.DEFAULT_LAYER_ID);
+        String id = recorder.nextId("g");
 
-        Map<String, Object> geometry = new LinkedHashMap<>();
-        geometry.put("type", "Polygon");
-        geometry.put("coordinates", List.of(ring));
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("coordinates", ring);
+        spec.put("color", safeColor);
+        spec.put("fillAlpha", 0.32);
+        spec.put("labelPos", List.of(sumLng / ring.size(), sumLat / ring.size()));
 
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("entityId", entityId);
-        properties.put("name", safeLabel);
-        properties.put("color", safeColor);
-
-        Map<String, Object> feature = new LinkedHashMap<>();
-        feature.put("type", "Feature");
-        feature.put("geometry", geometry);
-        feature.put("properties", properties);
-
-        recorder.record(new MapAction("ADD_GEOJSON", entityId, null, null, null, safeLabel, safeColor, feature, null));
-        return "已记录多边形绘制指令：" + safeLabel + " (entityId=" + entityId + ")，共 " + coordinates.size() + " 个顶点。";
+        String summary = String.format("颜色=%s | %d顶点 中心(%.3f, %.3f)", safeColor, ring.size(), sumLng / ring.size(), sumLat / ring.size());
+        recorder.record(ScenePatch.upsert(id, "geo.polygon", targetLayer, safeLabel, summary, spec));
+        return "已绘制多边形「" + safeLabel + "」(id=" + id + ", layer=" + targetLayer + ", 顶点数=" + ring.size() + ")。";
     }
 
-    @Tool(description = "按 entityId 修改已有标绘实体的颜色或名称")
+    @Tool(description = "按 id 修改已有标绘要素的颜色或名称")
     public String updateEntity(
-            @ToolParam(description = "要修改的实体 entityId，可通过场景摘要或 getScene 获取") String entityId,
-            @ToolParam(description = "新的颜色英文名，如 red、cyan、yellow、orange、lime；不改传空字符串") String newColor,
-            @ToolParam(description = "新的名称标签；不改传空字符串") String newLabel
+            @ToolParam(description = "要修改的要素 id，可通过场景摘要或 getScene 获取") String entityId,
+            @ToolParam(description = "新的颜色英文名或十六进制，不改传空字符串") String newColor,
+            @ToolParam(description = "新的名称标签，不改传空字符串") String newLabel
     ) {
-        if (entityId == null || entityId.isBlank() || !recorder.sceneState().hasEntity(entityId.trim())) {
-            return "未找到 entityId=" + entityId + "，请先调用 getScene() 查看当前存在的实体 ID。";
+        if (entityId == null || entityId.isBlank() || entityId.trim().startsWith("$")) {
+            return "要素 id 无效，请先调用 getScene() 查看可修改的要素 ID。";
         }
         String id = entityId.trim();
+        SceneNode old = recorder.sceneState().getNode(id);
+        if (old == null || old.isLayer()) {
+            return "未找到要素 id=" + id + "（若要修改图层请改用 updateLayer）。";
+        }
         String safeColor = (newColor == null || newColor.isBlank()) ? null : newColor.trim();
         String safeLabel = (newLabel == null || newLabel.isBlank()) ? null : newLabel.trim();
         if (safeColor == null && safeLabel == null) {
             return "未指定需要修改的新颜色或新名称。";
         }
-
-        recorder.record(new MapAction("UPDATE_ENTITY", id, null, null, null, safeLabel, safeColor, null, null));
-        return "已更新实体 " + id + "（newColor=" + safeColor + ", newLabel=" + safeLabel + "）。";
+        Map<String, Object> specPatch = safeColor != null ? Map.of("color", safeColor) : null;
+        String nextSummary = (safeColor != null && old.summary() != null && old.summary().contains("颜色="))
+                ? old.summary().replaceFirst("颜色=[^|\\s]+", "颜色=" + safeColor)
+                : null;
+        recorder.record(ScenePatch.patch(id, safeLabel, nextSummary, specPatch));
+        return "已更新要素 " + id + "（color=" + safeColor + ", name=" + safeLabel + "）。";
     }
 
-    @Tool(description = "按 entityId 删除地图上的单个标绘实体（不影响其他图形）")
+    @Tool(description = "按 id 删除地图上的单个标绘要素（不影响其他要素与图层）")
     public String removeEntity(
-            @ToolParam(description = "要删除的实体 entityId，可通过场景摘要或 getScene 获取") String entityId
+            @ToolParam(description = "要删除的要素 id，可通过场景摘要或 getScene 获取") String entityId
     ) {
-        if (entityId == null || entityId.isBlank() || !recorder.sceneState().hasEntity(entityId.trim())) {
-            return "未找到 entityId=" + entityId + "，请先调用 getScene() 查看当前存在的实体 ID。";
+        if (entityId == null || entityId.isBlank() || entityId.trim().startsWith("$")) {
+            return "要素 id 无效，无法删除系统槽位。";
         }
         String id = entityId.trim();
-        recorder.record(new MapAction("REMOVE_ENTITY", id, null, null, null, null, null, null, null));
-        return "已删除实体 " + id + "。";
+        SceneNode target = recorder.sceneState().getNode(id);
+        if (target == null) {
+            return "未找到 id=" + id + "，请先调用 getScene() 查看当前存在的要素 ID。";
+        }
+        recorder.record(ScenePatch.remove(id));
+        return "已删除" + (target.isLayer() ? "图层及其要素 " : "要素 ") + id + "。";
     }
 
-    @Tool(description = "清空地图上所有已绘制的标注点和 GeoJSON 图形")
+    @Tool(description = "清空地图上所有标绘图层与要素（保留底图与光照设置）")
     public String clearMarkers() {
-        recorder.record(new MapAction("CLEAR_MARKERS", null, null, null, null, null, null, null, null));
-        return "已记录清空标注指令。";
+        recorder.record(ScenePatch.clearAll());
+        return "已清空全部标绘图层与要素。";
     }
 
     @Tool(description = "使用 Haversine 球面公式精确计算两个经纬度点之间的直线距离（公里）。")
@@ -186,13 +185,9 @@ public class EntityPlotTools {
             @ToolParam(description = "点2纬度") double lat2
     ) {
         String err1 = recorder.validateCoord(lng1, lat1);
-        if (err1 != null) {
-            return "点1参数无效：" + err1;
-        }
+        if (err1 != null) return "点1参数无效：" + err1;
         String err2 = recorder.validateCoord(lng2, lat2);
-        if (err2 != null) {
-            return "点2参数无效：" + err2;
-        }
+        if (err2 != null) return "点2参数无效：" + err2;
 
         double dLat = Math.toRadians(lat2 - lat1);
         double dLng = Math.toRadians(lng2 - lng1);

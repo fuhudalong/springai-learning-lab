@@ -2,7 +2,7 @@ package com.learning.ai.core.agent;
 
 import com.learning.ai.core.model.AgentEvent;
 import com.learning.ai.core.model.GeoAgentResponse;
-import com.learning.ai.core.model.MapAction;
+import com.learning.ai.core.scene.ScenePatch;
 import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ResolvedModel;
@@ -83,13 +83,13 @@ final class RunJournal {
         ctx.emit(AgentEvent.toolCall(step, ctx.maxSteps(), tc.name(), args));
     }
 
-    /** 记录并推送单个工具的执行结果及其产生的地图动作（每跑完 1 个工具立刻落库并推给前端渲染） */
+    /** 记录并推送单个工具的执行结果及其产生的场景变更补丁（每跑完 1 个工具立刻落库并推给前端渲染） */
     void recordToolResult(
             int step,
             String toolName,
             String summary,
             long durationMs,
-            List<MapAction> deltaActions
+            List<ScenePatch> deltaPatches
     ) {
         if (isFullMode()) {
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -100,10 +100,10 @@ final class RunJournal {
                     ctx.sessionId(), ctx.runId(), RunStatus.RUNNING, HistoryEventType.TOOL_RESULT, summary, payload
             );
         }
-        for (MapAction act : deltaActions) {
-            historyStore.appendMapAction(ctx.sessionId(), ctx.runId(), act);
+        for (ScenePatch patch : deltaPatches) {
+            historyStore.appendScenePatch(ctx.sessionId(), ctx.runId(), patch);
         }
-        ctx.emit(AgentEvent.toolResult(step, ctx.maxSteps(), toolName, summary, durationMs, deltaActions));
+        ctx.emit(AgentEvent.toolResult(step, ctx.maxSteps(), toolName, summary, durationMs, deltaPatches));
     }
 
     /** 终态 1：正常完成收尾（主智能体写 COMPLETED + 发 final；子智能体仅返回文本不覆盖主运行终态） */
@@ -111,11 +111,11 @@ final class RunJournal {
             int step,
             ResolvedModel resolved,
             ModelStepStreamer.StepOutput out,
-            List<MapAction> allActions
+            List<ScenePatch> allPatches
     ) {
         String safeFinalText = out.finalReplyText();
         if (!isFullMode()) {
-            return new GeoAgentResponse(safeFinalText, allActions);
+            return new GeoAgentResponse(safeFinalText, allPatches);
         }
 
         Map<String, Object> finalPayload = new LinkedHashMap<>();
@@ -131,12 +131,12 @@ final class RunJournal {
         long finalSeq = historyStore.appendEvent(
                 ctx.sessionId(), ctx.runId(), RunStatus.COMPLETED, HistoryEventType.FINAL, safeFinalText, finalPayload
         );
-        ctx.emit(AgentEvent.finalReply(finalSeq, step, ctx.maxSteps(), safeFinalText, allActions));
-        return new GeoAgentResponse(safeFinalText, allActions);
+        ctx.emit(AgentEvent.finalReply(finalSeq, step, ctx.maxSteps(), safeFinalText, allPatches));
+        return new GeoAgentResponse(safeFinalText, allPatches);
     }
 
     /** 终态 2：用户断开或主动取消（写入 RunStatus.CANCELLED，不再留下悬空的 running 状态） */
-    GeoAgentResponse cancel(int step, String phase, List<MapAction> actionsSoFar) {
+    GeoAgentResponse cancel(int step, String phase, List<ScenePatch> patchesSoFar) {
         log.info("[Agent] session={} runId={} cancelled at step={} phase={}",
                 ctx.sessionId(), ctx.runId(), step, phase);
         String cancelNote = "任务已取消。";
@@ -150,7 +150,7 @@ final class RunJournal {
                     Map.of("step", step, "phase", phase)
             );
         }
-        return new GeoAgentResponse(cancelNote, actionsSoFar);
+        return new GeoAgentResponse(cancelNote, patchesSoFar);
     }
 
     /** 终态 3：未预期的运行时异常（写入 RunStatus.FAILED 后继续向上抛出，交由 Controller 通知前端） */
