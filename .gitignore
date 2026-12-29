@@ -19,8 +19,10 @@ release.properties
 # 本地密钥与环境文件（绝不提交真实 API Key！）
 .env
 .env.*
-src/main/resources/application-local.yml
-src/main/resources/application-local.properties
+**/application-local.yml
+**/application-local.properties
+application-local.yml
+application-local.properties
 
 # 个人职业规划与第三方本地源码笔记（仅本机保留，不推送到 GitHub）
 docs/LEARNING_PLAN_2027.md
