@@ -9,7 +9,10 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.MessageAggregator;
 import org.springframework.ai.chat.prompt.Prompt;
+import reactor.core.Disposable;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -91,44 +94,70 @@ final class ModelStepStreamer {
         );
 
         // 注意避坑 1：MessageAggregator 用 Map.putAll 合并 metadata，最后一个空 chunk 会覆盖掉 reasoningContent，
-        // 所以必须在 doOnNext 里逐片把 reasoningContent 累加到 reasoningBuf 中。
+        // 所以必须在流式回调里逐片把 reasoningContent 累加到 reasoningBuf 中。
         // 注意避坑 2：Spring AI 1.1.2 的 OpenAiStreamFunctionCallingHelper 在模型单分片并发返回 >1 个 tool_call 时
         // 会抛 IllegalStateException("Currently only one tool call is supported per message!")；
-        // 一旦命中该流式聚合限制，自动无缝降级到本步同步 chatModel.call()，确保并发多工具调用 100% 不丢不卡！
-        ChatResponse response;
+        // 仅在精准命中该异常时降级本步同步 chatModel.call()，绝不再误吞 401/429/500/超时异常！
+        // 注意避坑 3：改用 subscribe + Disposable + 100ms 轮询取消信号，即使上游静默卡死不吐字也能立刻切断连接。
+        ChatResponse response = null;
         try {
-            new MessageAggregator()
+            CountDownLatch done = new CountDownLatch(1);
+            AtomicReference<Throwable> streamError = new AtomicReference<>();
+
+            Disposable subscription = new MessageAggregator()
                     .aggregate(chatModel.stream(requestPrompt), aggregatedBox::set)
-                    .doOnNext(chunk -> {
-                        if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
-                            return;
-                        }
-                        AssistantMessage out = chunk.getResult().getOutput();
+                    .subscribe(
+                            chunk -> {
+                                if (ctx.isCancelled()) {
+                                    return;
+                                }
+                                if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
+                                    return;
+                                }
+                                AssistantMessage out = chunk.getResult().getOutput();
 
-                        Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
-                        String rc = rcObj != null ? rcObj.toString() : "";
-                        if (!rc.isEmpty()) {
-                            markFirstToken(startNs, firstTokenMs);
-                            reasoningBuf.append(rc);
-                            ctx.emit(AgentEvent.thinkingDelta(step, ctx.maxSteps(), rc));
-                        }
+                                Object rcObj = out.getMetadata() != null ? out.getMetadata().get("reasoningContent") : null;
+                                String rc = rcObj != null ? rcObj.toString() : "";
+                                if (!rc.isEmpty()) {
+                                    markFirstToken(startNs, firstTokenMs);
+                                    reasoningBuf.append(rc);
+                                    ctx.emit(AgentEvent.thinkingDelta(step, ctx.maxSteps(), rc));
+                                }
 
-                        String textDelta = out.getText();
-                        if (textDelta != null && !textDelta.isEmpty()) {
-                            markFirstToken(startNs, firstTokenMs);
-                            tagSplitter.accept(textDelta);
-                        }
-                    })
-                    .takeUntil(chunk -> ctx.isCancelled())
-                    .blockLast();
+                                String textDelta = out.getText();
+                                if (textDelta != null && !textDelta.isEmpty()) {
+                                    markFirstToken(startNs, firstTokenMs);
+                                    tagSplitter.accept(textDelta);
+                                }
+                            },
+                            err -> {
+                                streamError.set(err);
+                                done.countDown();
+                            },
+                            done::countDown
+                    );
 
-            tagSplitter.flush();
-            response = aggregatedBox.get();
+            while (!done.await(100, TimeUnit.MILLISECONDS)) {
+                if (ctx.isCancelled()) {
+                    subscription.dispose();
+                    break;
+                }
+            }
+            if (!ctx.isCancelled()) {
+                Throwable err = streamError.get();
+                if (err != null) {
+                    throw (err instanceof RuntimeException re) ? re : new RuntimeException(err);
+                }
+                tagSplitter.flush();
+                response = aggregatedBox.get();
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         } catch (RuntimeException streamEx) {
-            if (ctx.isCancelled()) {
+            if (ctx.isCancelled() || !isMultiToolStreamLimitation(streamEx)) {
                 throw streamEx;
             }
-            log.warn("[Streamer] session={} runId={} step={} 流式聚合遇到多工具分片限制 ({})，自动无缝降级为同步 call()",
+            log.warn("[Streamer] session={} runId={} step={} 精准命中 Spring AI 1.1.2 单分片多工具限制 ({})，降级为同步 call()",
                     ctx.sessionId(), ctx.runId(), step, streamEx.getMessage());
             reasoningBuf.setLength(0);
             contentBuf.setLength(0);
@@ -167,6 +196,19 @@ final class ModelStepStreamer {
                 completionTokens,
                 totalTokens
         );
+    }
+
+    private static boolean isMultiToolStreamLimitation(Throwable ex) {
+        Throwable cur = ex;
+        while (cur != null) {
+            String msg = cur.getMessage();
+            if (cur instanceof IllegalStateException && msg != null
+                    && (msg.contains("only one tool call") || msg.contains("tool call is supported"))) {
+                return true;
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private void markFirstToken(long startNs, AtomicLong firstTokenMs) {

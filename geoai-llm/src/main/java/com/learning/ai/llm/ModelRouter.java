@@ -17,9 +17,17 @@ import org.springframework.ai.openai.OpenAiEmbeddingModel;
 import org.springframework.ai.openai.OpenAiEmbeddingOptions;
 import org.springframework.ai.openai.api.OpenAiApi;
 import org.springframework.core.env.Environment;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.reactive.JdkClientHttpConnector;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.reactive.function.client.WebClient;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +65,9 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
 
     private final Map<String, ChatModel> modelCache = new ConcurrentHashMap<>();
     private final Map<String, OpenAiEmbeddingModel> embeddingModelCache = new ConcurrentHashMap<>();
+    private final HttpClient sharedHttpClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .build();
 
     public ModelRouter(
             ModelEndpointRepository repository,
@@ -274,9 +285,22 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
     }
 
     private void evictModelCache(String endpointId) {
-        String prefix = endpointId + ":";
-        modelCache.keySet().removeIf(k -> k.equals(endpointId) || k.startsWith(prefix));
-        embeddingModelCache.remove(endpointId);
+        Runnable doEvict = () -> {
+            String prefix = endpointId + ":";
+            modelCache.keySet().removeIf(k -> k.equals(endpointId) || k.startsWith(prefix));
+            embeddingModelCache.remove(endpointId);
+        };
+        // 若在事务内，等 DB COMMIT 后再清缓存，避免并发读把旧行回填进 modelCache
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    doEvict.run();
+                }
+            });
+        } else {
+            doEvict.run();
+        }
     }
 
     @Override
@@ -310,10 +334,13 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
                 || "/v1/chat/completions".equals(ep.getCompletionsPath()))
                 ? "/v1/embeddings"
                 : ep.getCompletionsPath();
+        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(sharedHttpClient);
+        rf.setReadTimeout(Duration.ofSeconds(60));
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(ep.getBaseUrl())
                 .apiKey(apiKey != null ? apiKey : "ollama")
                 .embeddingsPath(embeddingsPath)
+                .restClientBuilder(RestClient.builder().requestFactory(rf))
                 .build();
         OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder()
                 .model(ep.getModelName())
@@ -381,15 +408,23 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
 
     private ChatModel buildChatModel(ModelEndpointEntity ep, String reasoningEffort) {
         String apiKey = resolveApiKey(ep);
+        JdkClientHttpRequestFactory rf = new JdkClientHttpRequestFactory(sharedHttpClient);
+        rf.setReadTimeout(Duration.ofSeconds(180));
         OpenAiApi api = OpenAiApi.builder()
                 .baseUrl(ep.getBaseUrl())
                 .apiKey(apiKey != null ? apiKey : "ollama")
                 .completionsPath(ep.getCompletionsPath())
+                .restClientBuilder(RestClient.builder().requestFactory(rf))
+                .webClientBuilder(WebClient.builder().clientConnector(new JdkClientHttpConnector(sharedHttpClient)))
                 .build();
 
         OpenAiChatOptions.Builder optionsBuilder = OpenAiChatOptions.builder()
                 .model(ep.getModelName())
-                .temperature(0.7);
+                .streamUsage(true);
+        // 推理模型不强行下发 temperature（部分推理端点传 temperature 会报 400）
+        if (!ep.isSupportsThinking()) {
+            optionsBuilder.temperature(0.7);
+        }
         if (reasoningEffort != null) {
             optionsBuilder.reasoningEffort(reasoningEffort);
         }

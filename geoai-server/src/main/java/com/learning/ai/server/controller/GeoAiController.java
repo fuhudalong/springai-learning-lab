@@ -17,6 +17,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * GeoAI 接口入口：供前端 Cesium 页面调用。
@@ -66,8 +67,13 @@ public class GeoAiController {
 
         // 放宽 SSE 超时至 10 分钟，避免深度思考模型（如 Qwen3 / DeepSeek-R1）复杂多步推理超 2 分钟被误杀
         SseEmitter emitter = new SseEmitter(600_000L);
-        // 浏览器关闭、超时或连接出错时，立刻标记取消标志，通知引擎下一轮刹车
-        emitter.onCompletion(() -> agentRunService.cancel(handle));
+        AtomicBoolean completedNormally = new AtomicBoolean(false);
+        // 仅在异常断开/超时时触发取消，避免正常 emitter.complete() 误打「收到取消信号」日志
+        emitter.onCompletion(() -> {
+            if (!completedNormally.get()) {
+                agentRunService.cancel(handle);
+            }
+        });
         emitter.onTimeout(() -> agentRunService.cancel(handle));
         emitter.onError(ex -> agentRunService.cancel(handle));
 
@@ -90,14 +96,17 @@ public class GeoAiController {
                         throw new IllegalStateException("SSE 推送失败（客户端可能已断开）", ioEx);
                     }
                 });
+                completedNormally.set(true);
                 emitter.complete();
             } catch (Exception ex) {
-                if (!handle.cancelled().get()) {
-                    try {
-                        emitter.send(AgentEvent.error(ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()));
-                    } catch (IOException ignored) {
-                        // 客户端已断开，忽略补发错误
-                    }
+                if (handle.cancelled().get()) {
+                    emitter.complete();
+                    return;
+                }
+                try {
+                    emitter.send(AgentEvent.error(ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName()));
+                } catch (IOException ignored) {
+                    // 客户端已断开，忽略补发错误
                 }
                 emitter.completeWithError(ex);
             }
