@@ -17,6 +17,7 @@ import com.learning.ai.core.scene.SceneState;
 import com.learning.ai.core.tool.ClientMapTools;
 import com.learning.ai.core.tool.EntityPlotTools;
 import com.learning.ai.core.tool.GlobeControlTools;
+import com.learning.ai.core.tool.MilitaryPlotTools;
 import com.learning.ai.core.tool.PlanTools;
 import com.learning.ai.core.tool.SceneActionRecorder;
 import com.learning.ai.core.tool.Toolset;
@@ -52,7 +53,8 @@ public class MainGeoAgent {
             4. 修改或删除已有要素时，优先使用下方【当前地球实时状态摘要】中的 entityId。
             5. 遇到 3 步以上的复杂空间任务时，可先调用 updatePlan 列出步骤并在推进时更新状态。
             6. 当用户 @ 指定了知识库、询问私有文档/历史战史，或要求按资料画地图态势图时，先调用 searchKnowledge 检索原文，再结合 geocode 与标绘工具作图；回答时标注引用文档名与章节，查不到就直说别编。
-            7. 工具执行完毕后，用简洁中文总结结果。
+            7. 绘制军事态势图/作战计划图/战役推演图时，优先使用军标工具：drawAttackArrow（进攻箭头）、drawTacticalZone（防线/集结区/合围圈）、addMilitaryUnit（红/蓝方部队、指挥所、渡口与目标军标），红方用 red，蓝方用 blue。
+            8. 工具执行完毕后，用简洁中文总结结果。
             """;
 
     private final AgentLoop agentLoop;
@@ -103,6 +105,7 @@ public class MainGeoAgent {
         SceneActionRecorder recorder = new SceneActionRecorder(sceneState);
         List<Object> allTools = new ArrayList<>();
         allTools.add(new EntityPlotTools(recorder));
+        allTools.add(new MilitaryPlotTools(recorder));
         allTools.add(new GlobeControlTools(recorder));
         allTools.add(new PlanTools(eventSink));
         allTools.add(geocodeTools);
