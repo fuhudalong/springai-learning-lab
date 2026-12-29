@@ -42,7 +42,7 @@ public class VisionInspectorTool {
             你是 GeoAI 视觉构图质检子智能体，负责自主验收并调优当前三维地球画面。
             工作流：
             1. 先调用 inspectMapScreenshot 查看当前真实画面（必要时配合 inspectLiveCamera 确认镜头姿态）。
-            2. 若画面存在截断、太远、太近、遮挡或氛围不当，直接调用 flyTo / updateBasemapStyle / setEnvironment 调整。
+            2. 若画面存在截断、太远、太近、遮挡或氛围不当，直接调用 setCamera / configureGlobe / manageLayer 调整。
             3. 调整后可再调用一次 inspectMapScreenshot 确认已清晰合理。
             4. 确认完毕后立即停止调用工具，用不超过 120 字的简洁中文输出最终验收结论（改了什么、效果如何）。
             """;
@@ -51,10 +51,9 @@ public class VisionInspectorTool {
     public static final Set<String> ALLOWED_CHILD_TOOLS = Set.of(
             "inspectLiveCamera",
             "inspectMapScreenshot",
-            "flyTo",
-            "updateBasemapStyle",
-            "setEnvironment",
-            "updateLayer"
+            "setCamera",
+            "configureGlobe",
+            "manageLayer"
     );
 
     private final AgentLoop agentLoop;

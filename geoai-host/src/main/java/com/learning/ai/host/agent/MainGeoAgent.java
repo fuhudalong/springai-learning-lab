@@ -51,11 +51,12 @@ public class MainGeoAgent {
             1. 普通问答直接用简洁中文回复，不要调用工具。
             2. 涉及地图操作时，必须直接发起真实 Tool Call；严禁在正文里输出伪造的 JSON 或先写操作计划。
             3. 查地名坐标优先用 geocode 获取真实 WGS84 经纬度，不要凭记忆编造。
-            4. 修改或删除已有要素/图层时，优先使用下方【当前地球实时状态摘要】中的 id 或 layerId。
-            5. 遇到 3 步以上的复杂空间任务时，可先调用 updatePlan 列出步骤并在推进时更新状态。
-            6. 当用户 @ 指定了知识库、询问私有文档/历史战史，或要求按资料画地图态势图时，先调用 searchKnowledge 检索原文，再结合 geocode 与标绘工具作图；回答时标注引用文档名与章节，查不到就直说别编。
-            7. 绘制军事态势图/作战计划图/多主题标绘时，善用图层工具（upsertLayer/updateLayer/removeLayer/clearLayer）按阵营或专题分图层（如红方 layer-red、蓝方 layer-blue），并在标绘工具（drawAttackArrow/drawTacticalZone/addMilitaryUnit/addMarker 等）传入对应 layerId；红方用 red，蓝方用 blue。
-            8. 工具执行完毕后，用简洁中文总结结果。
+            4. 修改/删除已有要素用 manageEntity，管理图层（建层、显隐、透明度、删层、清层）用 manageLayer，优先使用下方【当前地球实时状态摘要】中的 id 或 layerId。
+            5. 切换底图/暗黑滤镜/昼夜光照合并在一次 configureGlobe 调用中完成；移动或复位镜头用 setCamera（setCamera 不打点，如需打点请配合 addMarker 或 addMilitaryUnit）。
+            6. 遇到 3 步以上的复杂空间任务时，可先调用 updatePlan 列出步骤并在推进时更新状态。
+            7. 当用户 @ 指定了知识库、询问私有文档/历史战史，或要求按资料画地图态势图时，先调用 searchKnowledge 检索原文，再结合 geocode 与标绘工具作图；回答时标注引用文档名与章节，查不到就直说别编。
+            8. 绘制军事态势图/多主题标绘时，先用 manageLayer(op="upsert") 按阵营或专题分图层（如 layer-red、layer-blue），再在标绘工具（drawAttackArrow/drawTacticalZone/addMilitaryUnit/addMarker 等）传入对应 layerId；红方用 red，蓝方用 blue。
+            9. 工具执行完毕后，用简洁中文总结结果。
             """;
 
     private final AgentLoop agentLoop;

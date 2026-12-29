@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 常规地图要素标绘与测距工具集（点、线、面、改删清与球面测距，支持指定 layerId 归属图层）。
+ * 常规地图要素标绘、生命周期管理与测距工具集（5 个正交工具：点/线/面 + manageEntity + 测距）。
  */
 public class EntityPlotTools {
 
@@ -24,12 +24,7 @@ public class EntityPlotTools {
         this.recorder = recorder;
     }
 
-    @Tool(description = "查看当前三维地球上全部图层、标绘要素（含 id、名称、颜色、坐标）、底图与环境。")
-    public String getScene() {
-        return recorder.sceneState().toSummaryText();
-    }
-
-    @Tool(description = "在地图指定经纬度（WGS84）添加一个点标注（不强制大幅拉近镜头）")
+    @Tool(description = "在地图指定经纬度（WGS84）添加一个点标注（不移动相机）")
     public String addMarker(
             @ToolParam(description = "经度，范围 -180 到 180") double lng,
             @ToolParam(description = "纬度，范围 -90 到 90") double lat,
@@ -128,53 +123,56 @@ public class EntityPlotTools {
         return "已绘制多边形「" + safeLabel + "」(id=" + id + ", layer=" + targetLayer + ", 顶点数=" + ring.size() + ")。";
     }
 
-    @Tool(description = "按 id 修改已有标绘要素的颜色或名称")
-    public String updateEntity(
-            @ToolParam(description = "要修改的要素 id，可通过场景摘要或 getScene 获取") String entityId,
-            @ToolParam(description = "新的颜色英文名或十六进制，不改传空字符串") String newColor,
-            @ToolParam(description = "新的名称标签，不改传空字符串") String newLabel
+    @Tool(description = "修改单个已有标绘要素、删除单个要素，或清空全图所有标绘。"
+            + "op 必填：update（按 entityId 改色/改名/换图层）| remove（按 entityId 删除单个要素）| clear_all（清空全部标绘图层与要素，保留底图与光照）。")
+    public String manageEntity(
+            @ToolParam(description = "操作类型：update | remove | clear_all") String op,
+            @ToolParam(description = "目标要素 id（op=update 或 remove 时必填，见当前场景摘要）", required = false) String entityId,
+            @ToolParam(description = "新颜色英文名或十六进制（op=update 时可选）", required = false) String newColor,
+            @ToolParam(description = "新名称标签（op=update 时可选）", required = false) String newLabel,
+            @ToolParam(description = "迁移到的目标图层 ID（op=update 时可选）", required = false) String targetLayerId
     ) {
-        if (entityId == null || entityId.isBlank() || entityId.trim().startsWith("$")) {
-            return "要素 id 无效，请先调用 getScene() 查看可修改的要素 ID。";
+        String safeOp = op == null ? "" : op.trim().toLowerCase();
+        if ("clear_all".equals(safeOp)) {
+            recorder.record(ScenePatch.clearAll());
+            return "已清空全部标绘图层与要素（保留底图与环境设置）。";
         }
-        String id = entityId.trim();
-        SceneNode old = recorder.sceneState().getNode(id);
-        if (old == null || old.isLayer()) {
-            return "未找到要素 id=" + id + "（若要修改图层请改用 updateLayer）。";
-        }
-        String safeColor = (newColor == null || newColor.isBlank()) ? null : newColor.trim();
-        String safeLabel = (newLabel == null || newLabel.isBlank()) ? null : newLabel.trim();
-        if (safeColor == null && safeLabel == null) {
-            return "未指定需要修改的新颜色或新名称。";
-        }
-        Map<String, Object> specPatch = safeColor != null ? Map.of("color", safeColor) : null;
-        String nextSummary = (safeColor != null && old.summary() != null && old.summary().contains("颜色="))
-                ? old.summary().replaceFirst("颜色=[^|\\s]+", "颜色=" + safeColor)
-                : null;
-        recorder.record(ScenePatch.patch(id, safeLabel, nextSummary, specPatch));
-        return "已更新要素 " + id + "（color=" + safeColor + ", name=" + safeLabel + "）。";
-    }
 
-    @Tool(description = "按 id 删除地图上的单个标绘要素（不影响其他要素与图层）")
-    public String removeEntity(
-            @ToolParam(description = "要删除的要素 id，可通过场景摘要或 getScene 获取") String entityId
-    ) {
         if (entityId == null || entityId.isBlank() || entityId.trim().startsWith("$")) {
-            return "要素 id 无效，无法删除系统槽位。";
+            return "要素 entityId 无效，请核对场景摘要中的要素 ID。";
         }
         String id = entityId.trim();
         SceneNode target = recorder.sceneState().getNode(id);
         if (target == null) {
-            return "未找到 id=" + id + "，请先调用 getScene() 查看当前存在的要素 ID。";
+            return "未找到要素 id=" + id + "，请核对当前场景摘要中的 ID。";
         }
-        recorder.record(ScenePatch.remove(id));
-        return "已删除" + (target.isLayer() ? "图层及其要素 " : "要素 ") + id + "。";
-    }
+        if (target.isLayer()) {
+            return "id=" + id + " 是图层容器，请改用 manageLayer 工具管理图层。";
+        }
 
-    @Tool(description = "清空地图上所有标绘图层与要素（保留底图与光照设置）")
-    public String clearMarkers() {
-        recorder.record(ScenePatch.clearAll());
-        return "已清空全部标绘图层与要素。";
+        if ("remove".equals(safeOp)) {
+            recorder.record(ScenePatch.remove(id));
+            return "已删除要素 " + id + "。";
+        }
+
+        if ("update".equals(safeOp)) {
+            String safeColor = (newColor == null || newColor.isBlank()) ? null : newColor.trim();
+            String safeLabel = (newLabel == null || newLabel.isBlank()) ? null : newLabel.trim();
+            String safeLayer = (targetLayerId == null || targetLayerId.isBlank() || targetLayerId.trim().startsWith("$"))
+                    ? null
+                    : targetLayerId.trim();
+            if (safeColor == null && safeLabel == null && safeLayer == null) {
+                return "未指定要修改的新颜色、新名称或目标图层。";
+            }
+            Map<String, Object> specPatch = safeColor != null ? Map.of("color", safeColor) : null;
+            String nextSummary = (safeColor != null && target.summary() != null && target.summary().contains("颜色="))
+                    ? target.summary().replaceFirst("颜色=[^|\\s]+", "颜色=" + safeColor)
+                    : null;
+            recorder.record(new ScenePatch(ScenePatch.Op.PATCH, id, null, safeLayer, safeLabel, nextSummary, specPatch));
+            return "已更新要素 " + id + "（color=" + safeColor + ", name=" + safeLabel + ", layer=" + safeLayer + "）。";
+        }
+
+        return "不支持的要素操作 op=" + op + "，可选值：update | remove | clear_all。";
     }
 
     @Tool(description = "使用 Haversine 球面公式精确计算两个经纬度点之间的直线距离（公里）。")
