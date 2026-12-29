@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * 单步流式模型调用器（包级私有，专门负责跟 Spring AI 的流式 Flux、标签切分、耗时与 Token 统计打交道）。
  *
- * 把这一层抽出来之后，主循环 {@link GeoAgentEngine} 再也不用看到 {@code AtomicReference}、
+ * 把这一层抽出来之后，主循环 {@link AgentLoop} 再也不用看到 {@code AtomicReference}、
  * {@code MessageAggregator} 和 {@code ThinkTagSplitter} 等底层流处理细节。
  */
 final class ModelStepStreamer {

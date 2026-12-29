@@ -2,8 +2,7 @@ package com.learning.ai.core.agent;
 
 import com.learning.ai.core.context.ContextProjector;
 import com.learning.ai.core.model.AgentEvent;
-import com.learning.ai.core.model.GeoAgentResponse;
-import com.learning.ai.core.scene.ScenePatch;
+import com.learning.ai.core.model.AgentRunResult;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ModelProvider;
 import com.learning.ai.core.protocol.ResolvedModel;
@@ -21,16 +20,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import java.util.function.Supplier;
 
 /**
- * 纯通用显式 Agent 循环引擎（对标 ba/core/runtime/loop.py）。
+ * 纯通用显式 Agent 循环引擎（零业务领域耦合，对标 ba/core/runtime/loop.py）。
  *
  * <h3>设计铁律（ArchUnit 守门）</h3>
  * <ul>
- *   <li><b>零业务 Prompt</b>：不知道主智能体、不知道视觉质检员，角色策略全部由外部传入 {@link AgentProfile}；</li>
- *   <li><b>零具体工具依赖</b>：不 import {@code core.tool.*}，只接收 {@code ToolCallback[]} 与动作收集器；</li>
- *   <li><b>唯一循环</b>：主智能体（{@code host.agent.MainGeoAgent}）与任意子智能体（如 {@code VisionInspectorTool}）平级复用本引擎。</li>
+ *   <li><b>零业务 Prompt</b>：不知道任何垂直业务场景，角色策略全部由外部传入 {@link AgentProfile}；</li>
+ *   <li><b>零具体工具依赖</b>：不 import {@code core.tool.*}，只接收 {@code ToolCallback[]}；</li>
+ *   <li><b>唯一循环</b>：主智能体与任意子智能体平级复用本引擎。</li>
  * </ul>
  */
 public class AgentLoop {
@@ -60,14 +58,12 @@ public class AgentLoop {
     /**
      * 执行一次完整的显式 {@code while (step < maxSteps)} 推理与工具调用循环。
      */
-    public GeoAgentResponse execute(
+    public AgentRunResult execute(
             AgentProfile profile,
             String sessionId,
             String runId,
             List<Message> initialMessages,
             ToolCallback[] callbacks,
-            Supplier<List<ScenePatch>> drainPendingPatches,
-            Supplier<List<ScenePatch>> allPatchesSupplier,
             JournalMode journalMode,
             BooleanSupplier isCancelled,
             Consumer<AgentEvent> eventSink
@@ -82,22 +78,24 @@ public class AgentLoop {
                 .internalToolExecutionEnabled(false)
                 .build();
 
-        ResolvedModel resolved = modelProvider.resolve(
-                profile.modelEndpointId(), profile.modelRole(), profile.thinkingLevel()
-        );
-        ChatModel chatModel = resolved.chatModel();
-        log.info("[Loop:{}] session={} runId={} model={} ({}) thinking={} tools={} maxSteps={} mode={}",
-                profile.name(), sessionId, runId, resolved.endpointId(), resolved.modelName(),
-                profile.thinkingLevel() != null ? profile.thinkingLevel() : "default",
-                callbackMap.keySet(), safeMaxSteps, journalMode);
-
         Prompt prompt = new Prompt(initialMessages, chatOptions);
         int step = 0;
+        String resolvedModelName = "unknown";
 
         try {
+            ResolvedModel resolved = modelProvider.resolve(
+                    profile.modelEndpointId(), profile.modelRole(), profile.thinkingLevel()
+            );
+            resolvedModelName = resolved.modelName();
+            ChatModel chatModel = resolved.chatModel();
+            log.info("[Loop:{}] session={} runId={} model={} ({}) thinking={} tools={} maxSteps={} mode={}",
+                    profile.name(), sessionId, runId, resolved.endpointId(), resolved.modelName(),
+                    profile.thinkingLevel() != null ? profile.thinkingLevel() : "default",
+                    callbackMap.keySet(), safeMaxSteps, journalMode);
+
             while (step < safeMaxSteps) {
                 if (ctx.isCancelled()) {
-                    return journal.cancel(step, "before_step", safeGet(allPatchesSupplier));
+                    return journal.cancel(step, "before_step", resolvedModelName);
                 }
                 step++;
                 boolean isFinalStep = (step == safeMaxSteps);
@@ -111,9 +109,10 @@ public class AgentLoop {
                 Prompt requestPrompt = (foldedInstructions == basePrompt.getInstructions())
                         ? basePrompt
                         : new Prompt(foldedInstructions, basePrompt.getOptions());
+
                 ModelStepStreamer.StepOutput out = stepStreamer.streamStep(chatModel, requestPrompt, step, ctx);
                 if (ctx.isCancelled() || out.response() == null) {
-                    return journal.cancel(step, "during_llm_stream", safeGet(allPatchesSupplier));
+                    return journal.cancel(step, "during_llm_stream", resolvedModelName);
                 }
 
                 log.info("[Loop:{}] session={} runId={} step={}/{} model={} firstTokenMs={} llmLatencyMs={} tokens(in={}, out={}, total={})",
@@ -123,20 +122,20 @@ public class AgentLoop {
                 // 停机出口：无需调用工具，或已达最大步数上限 -> 记录思考并完成收尾
                 if (isFinalStep || !out.hasToolCalls()) {
                     journal.recordThinking(step, out.reasoningText(), out.llmLatencyMs(), false);
-                    return journal.complete(step, resolved, out, safeGet(allPatchesSupplier));
+                    return journal.complete(step, resolved, out);
                 }
 
                 // 继续行动：先记录调工具前的思考依据，再逐个执行工具调用
                 journal.recordThinking(step, out.combinedThought(), out.llmLatencyMs(), true);
                 if (ctx.isCancelled()) {
-                    return journal.cancel(step, "before_tools", safeGet(allPatchesSupplier));
+                    return journal.cancel(step, "before_tools", resolvedModelName);
                 }
 
                 List<Message> nextHistory = toolExecutor.executeTools(
-                        step, prompt, out.response(), callbackMap, drainPendingPatches, ctx, journal
+                        step, prompt, out.response(), callbackMap, ctx, journal
                 );
                 if (ctx.isCancelled()) {
-                    return journal.cancel(step, "during_tools", safeGet(allPatchesSupplier));
+                    return journal.cancel(step, "during_tools", resolvedModelName);
                 }
 
                 prompt = new Prompt(nextHistory, chatOptions);
@@ -144,15 +143,11 @@ public class AgentLoop {
             throw new IllegalStateException("Unreachable: loop always returns when step == safeMaxSteps");
         } catch (RuntimeException ex) {
             if (ctx.isCancelled()) {
-                return journal.cancel(step, "client_disconnected", safeGet(allPatchesSupplier));
+                return journal.cancel(step, "client_disconnected", resolvedModelName);
             }
             journal.fail(step, ex);
             throw ex;
         }
-    }
-
-    private static List<ScenePatch> safeGet(Supplier<List<ScenePatch>> supplier) {
-        return supplier != null ? supplier.get() : List.of();
     }
 
     /** 到达步数上限时：撤掉工具定义并追加收尾提示，强制模型用中文总结已完成操作 */

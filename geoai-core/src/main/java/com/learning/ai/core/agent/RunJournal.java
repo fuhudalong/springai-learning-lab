@@ -1,8 +1,7 @@
 package com.learning.ai.core.agent;
 
 import com.learning.ai.core.model.AgentEvent;
-import com.learning.ai.core.model.GeoAgentResponse;
-import com.learning.ai.core.scene.ScenePatch;
+import com.learning.ai.core.model.AgentRunResult;
 import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.ResolvedModel;
@@ -12,15 +11,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
- * 单次运行的“记账员”（包级私有，每次 run 创建一个实例）。
+ * 单次运行的“记账员”（包级私有，每次 run 创建一个实例，零领域耦合）。
  *
  * <h3>它解决什么问题？</h3>
  * <ol>
- *   <li>把原先在主循环里重复出现 5 次的「写数据库 agent_history + 推前端 SSE 事件」收口成语义清晰的一句话调用；</li>
+ *   <li>把「写数据库 agent_history + 推前端 SSE 事件」收口成语义清晰的一句话调用；</li>
  *   <li><b>结构性消灭终态丢失 Bug</b>：正常完成（{@link #complete}）、中途取消（{@link #cancel}）、异常崩溃（{@link #fail}）
  *       三种退出路径统一从这里走，确保数据库里不会留下永远卡在 {@code running} 的僵尸记录。</li>
  * </ol>
@@ -83,13 +81,12 @@ final class RunJournal {
         ctx.emit(AgentEvent.toolCall(step, ctx.maxSteps(), tc.name(), args));
     }
 
-    /** 记录并推送单个工具的执行结果及其产生的场景变更补丁（每跑完 1 个工具立刻落库并推给前端渲染） */
+    /** 记录并推送单个工具的执行结果 */
     void recordToolResult(
             int step,
             String toolName,
             String summary,
-            long durationMs,
-            List<ScenePatch> deltaPatches
+            long durationMs
     ) {
         if (isFullMode()) {
             Map<String, Object> payload = new LinkedHashMap<>();
@@ -100,28 +97,25 @@ final class RunJournal {
                     ctx.sessionId(), ctx.runId(), RunStatus.RUNNING, HistoryEventType.TOOL_RESULT, summary, payload
             );
         }
-        for (ScenePatch patch : deltaPatches) {
-            historyStore.appendScenePatch(ctx.sessionId(), ctx.runId(), patch);
-        }
-        ctx.emit(AgentEvent.toolResult(step, ctx.maxSteps(), toolName, summary, durationMs, deltaPatches));
+        ctx.emit(AgentEvent.toolResult(step, ctx.maxSteps(), toolName, summary, durationMs));
     }
 
     /** 终态 1：正常完成收尾（主智能体写 COMPLETED + 发 final；子智能体仅返回文本不覆盖主运行终态） */
-    GeoAgentResponse complete(
+    AgentRunResult complete(
             int step,
             ResolvedModel resolved,
-            ModelStepStreamer.StepOutput out,
-            List<ScenePatch> allPatches
+            ModelStepStreamer.StepOutput out
     ) {
         String safeFinalText = out.finalReplyText();
+        String modelName = resolved != null ? resolved.modelName() : "unknown";
         if (!isFullMode()) {
-            return new GeoAgentResponse(safeFinalText, allPatches);
+            return new AgentRunResult(safeFinalText, step, modelName);
         }
 
         Map<String, Object> finalPayload = new LinkedHashMap<>();
         finalPayload.put("stepsUsed", step);
-        finalPayload.put("endpointId", resolved.endpointId());
-        finalPayload.put("modelName", resolved.modelName());
+        finalPayload.put("endpointId", resolved != null ? resolved.endpointId() : "");
+        finalPayload.put("modelName", modelName);
         finalPayload.put("firstTokenMs", out.firstTokenMs());
         finalPayload.put("llmLatencyMs", out.llmLatencyMs());
         finalPayload.put("promptTokens", out.promptTokens());
@@ -131,12 +125,12 @@ final class RunJournal {
         long finalSeq = historyStore.appendEvent(
                 ctx.sessionId(), ctx.runId(), RunStatus.COMPLETED, HistoryEventType.FINAL, safeFinalText, finalPayload
         );
-        ctx.emit(AgentEvent.finalReply(finalSeq, step, ctx.maxSteps(), safeFinalText, allPatches));
-        return new GeoAgentResponse(safeFinalText, allPatches);
+        ctx.emit(AgentEvent.finalReply(finalSeq, step, ctx.maxSteps(), safeFinalText));
+        return new AgentRunResult(safeFinalText, step, modelName);
     }
 
     /** 终态 2：用户断开或主动取消（写入 RunStatus.CANCELLED，不再留下悬空的 running 状态） */
-    GeoAgentResponse cancel(int step, String phase, List<ScenePatch> patchesSoFar) {
+    AgentRunResult cancel(int step, String phase, String modelName) {
         log.info("[Agent] session={} runId={} cancelled at step={} phase={}",
                 ctx.sessionId(), ctx.runId(), step, phase);
         String cancelNote = "任务已取消。";
@@ -150,7 +144,7 @@ final class RunJournal {
                     Map.of("step", step, "phase", phase)
             );
         }
-        return new GeoAgentResponse(cancelNote, patchesSoFar);
+        return new AgentRunResult(cancelNote, step, modelName != null ? modelName : "unknown");
     }
 
     /** 终态 3：未预期的运行时异常（写入 RunStatus.FAILED 后继续向上抛出，交由 Controller 通知前端） */

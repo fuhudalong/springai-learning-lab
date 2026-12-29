@@ -3,7 +3,6 @@ package com.learning.ai.core.context;
 import com.learning.ai.core.protocol.HistoryEntry;
 import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.RunStatus;
-import com.learning.ai.core.scene.SceneState;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.SystemMessage;
@@ -12,18 +11,19 @@ import org.springframework.ai.chat.messages.UserMessage;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 
 /**
- * 上下文投影器（对标 ba/host/prompting + sessions/context 的核心原则，纯 Java 无框架依赖）。
+ * 纯通用上下文投影器（零业务领域耦合，对标 ba/host/prompting + sessions/context）。
  *
- * <h3>核心设计（Step 1 上下文工程）</h3>
+ * <h3>核心设计</h3>
  * <ol>
  *   <li><b>静态 / 动态分层（KV Cache 友好）</b>：{@code SystemMessage} 永远保持纯静态不变；
- *       会随每轮变化的 {@link SceneState} 与 {@code @知识库} 路由说明挂在本轮 {@code UserMessage} 的 {@code <turn_context>} 中，
- *       确保前置历史前缀字节级稳定，最大化命中大模型 Prompt Prefix KV Cache；</li>
+ *       会随每轮变化的外部动态上下文（{@link ContextBlock}，如知识库目录、未来 MCP Resources 等）
+ *       挂在本轮 {@code UserMessage} 的 {@code <turn_context>} 中，最大化命中大模型 Prompt Prefix KV Cache；</li>
  *   <li><b>脏轮次隔离 + 近期工具摘要</b>：按完整轮次（Turn）投影历史——过滤 {@code FAILED} 崩溃脏轮、
- *       清晰标注 {@code CANCELLED} 中断轮，并为最近 3 轮附带紧凑的 {@code TOOL_RESULT} 要点，避免模型“转头忘坐标/忘检索结果”；</li>
+ *       清晰标注 {@code CANCELLED} 中断轮，并为最近 3 轮附带紧凑的 {@code TOOL_RESULT} 要点；</li>
  *   <li><b>按估算 Token 预算按完整 Turn 裁剪</b>：从最新轮往回按 Token 预算保留完整问答对，绝不腰斩对话；</li>
  *   <li><b>循环内早期长工具输出折叠</b>：单轮多步推理中自动折叠 2 步之前的超长工具响应，防止上下文滚雪球爆窗。</li>
  * </ol>
@@ -56,26 +56,24 @@ public class ContextProjector {
     }
 
     /**
-     * 便捷重载：无额外动态上下文块时（如子智能体独立上下文）直接调用。
+     * 便捷重载：无外部动态上下文块时直接调用。
      */
     public List<Message> project(
             String staticSystemPrompt,
             List<HistoryEntry> historyEntries,
-            SceneState currentScene,
             String currentUserInput
     ) {
-        return project(staticSystemPrompt, historyEntries, currentScene, null, currentUserInput);
+        return project(staticSystemPrompt, historyEntries, List.of(), currentUserInput);
     }
 
     /**
-     * 将纯静态系统提示词 + 清洗并按预算裁剪的历史轮次 + 本轮动态上下文块（地球状态 / 知识库）+ 用户输入，
+     * 将纯静态系统提示词 + 清洗并按预算裁剪的历史轮次 + 本轮动态上下文块（{@link ContextBlock}）+ 用户输入，
      * 投影为喂给大模型的 Message 列表。
      */
     public List<Message> project(
             String staticSystemPrompt,
             List<HistoryEntry> historyEntries,
-            SceneState currentScene,
-            String dynamicContextNote,
+            List<ContextBlock> dynamicBlocks,
             String currentUserInput
     ) {
         List<Message> messages = new ArrayList<>();
@@ -96,9 +94,9 @@ public class ContextProjector {
             messages.add(new AssistantMessage(turn.renderAssistantText(includeDigests)));
         }
 
-        // 3. 动态上下文块（最新 SceneState + @知识库 + 历史裁剪提示）紧贴本轮用户输入，既不破坏前置缓存又增强近期注意力
+        // 3. 动态上下文块（外挂 ContextProvider 产出 + 历史裁剪提示）紧贴本轮用户输入
         messages.add(new UserMessage(buildCurrentUserMessage(
-                currentScene, dynamicContextNote, omittedTurns, currentUserInput
+                dynamicBlocks, omittedTurns, currentUserInput
         )));
         return messages;
     }
@@ -171,7 +169,7 @@ public class ContextProjector {
             if (data != null && data.length() > FOLD_TOOL_OUTPUT_THRESHOLD) {
                 int omitted = data.length() - FOLD_TOOL_OUTPUT_HEAD_CHARS;
                 String folded = data.substring(0, FOLD_TOOL_OUTPUT_HEAD_CHARS)
-                        + "\n...[早期步骤工具输出已自动折叠，省略 " + omitted + " 字符；最新地图状态见 <turn_context>]";
+                        + "\n...[早期步骤工具输出已自动折叠，省略 " + omitted + " 字符；如需原文请按需重新查询]";
                 next.add(new ToolResponseMessage.ToolResponse(resp.id(), resp.name(), folded));
                 changed = true;
             } else {
@@ -225,7 +223,7 @@ public class ContextProjector {
                     }
                 }
                 default -> {
-                    // THINKING / TOOL_CALL / SCENE_PATCH 不直接投影为对话气泡
+                    // THINKING / TOOL_CALL 不直接投影为对话气泡
                 }
             }
         }
@@ -266,30 +264,30 @@ public class ContextProjector {
     }
 
     private static String buildCurrentUserMessage(
-            SceneState currentScene,
-            String dynamicContextNote,
+            List<ContextBlock> dynamicBlocks,
             int omittedTurns,
             String currentUserInput
     ) {
         String safeInput = currentUserInput != null ? currentUserInput : "";
-        boolean hasScene = currentScene != null;
-        boolean hasNote = dynamicContextNote != null && !dynamicContextNote.isBlank();
-        if (!hasScene && !hasNote && omittedTurns <= 0) {
+        List<ContextBlock> activeBlocks = dynamicBlocks == null ? List.of() : dynamicBlocks.stream()
+                .filter(b -> b != null && b.isPresent())
+                .sorted(Comparator.comparingInt(ContextBlock::priority))
+                .toList();
+
+        if (activeBlocks.isEmpty() && omittedTurns <= 0) {
             return safeInput;
         }
 
         StringBuilder sb = new StringBuilder("<turn_context>\n");
         if (omittedTurns > 0) {
             sb.append("注：更早的 ").append(omittedTurns)
-                    .append(" 轮历史对话已因上下文预算省略，当前地球最新状态以下方摘要为准。\n\n");
+                    .append(" 轮历史对话已因上下文预算省略，请以当前最新上下文为准。\n\n");
         }
-        if (hasScene) {
-            sb.append("【当前地球实时状态摘要（自动注入，以此为最新真相）】\n")
-                    .append(currentScene.toSummaryText())
-                    .append("\n");
-        }
-        if (hasNote) {
-            sb.append(dynamicContextNote.trim()).append("\n");
+        for (ContextBlock block : activeBlocks) {
+            if (block.title() != null && !block.title().isBlank()) {
+                sb.append("【").append(block.title().trim()).append("】\n");
+            }
+            sb.append(block.content().trim()).append("\n\n");
         }
         sb.append("</turn_context>\n\n").append(safeInput);
         return sb.toString();
@@ -317,8 +315,7 @@ public class ContextProjector {
         }
 
         boolean isUsable() {
-            // FAILED 轮次（如 429/500/超时异常）直接丢弃，绝不污染模型对话上下文；
-            // 若该轮失败前曾执行过地图工具，其结果已通过 SCENE_PATCH 体现在最新 SceneState 中。
+            // FAILED 轮次（如 429/500/超时异常）直接丢弃，绝不污染模型对话上下文
             if (finalStatus == RunStatus.FAILED) {
                 return false;
             }
@@ -342,7 +339,7 @@ public class ContextProjector {
                 sb.append("\n");
             }
             if (finalStatus == RunStatus.CANCELLED || finalStatus == null) {
-                sb.append("[本轮任务已被中途停止；若地球已有部分变更，请以当前实时场景摘要为准]");
+                sb.append("[本轮任务已被中途停止；若外部状态已有部分变更，请以当前实时上下文为准]");
             } else {
                 sb.append(finalText);
             }

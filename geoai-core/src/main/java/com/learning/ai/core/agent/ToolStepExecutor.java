@@ -2,7 +2,6 @@ package com.learning.ai.core.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.learning.ai.core.context.ContextProjector;
-import com.learning.ai.core.scene.ScenePatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -16,17 +15,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
 
 /**
- * 单步工具逐个执行器（包级私有，取代原先黑盒整批执行的 {@code ToolCallingManager}）。
+ * 单步工具逐个执行器（包级私有，零领域耦合，取代原先黑盒整批执行的 {@code ToolCallingManager}）。
  *
- * <h3>为什么要改成“逐个执行”而不是整批执行？</h3>
+ * <h3>核心职责</h3>
  * <ol>
- *   <li><b>彻底修复部分成功状态分叉 Bug</b>：假设模型一步同时发起 3 个工具调用，前 2 个成功、第 3 个 JSON 格式错误——
- *       逐个执行能保证前 2 个正常落库并推给前端渲染，只针对第 3 个回传自愈错误，模型不会误以为前 2 个也失败而重复标绘；</li>
- *   <li><b>精细可观测</b>：每个工具都有自己独立的执行耗时 {@code durationMs}，跑完 1 个前端地球立刻动 1 个；</li>
- *   <li><b>预留 Hook 切点</b>：对标 {@code ba/core/hooks.py}，未来加高危工具审批（PreToolUse）或结果审计（PostToolUse）直接挂在单次调用前后即可。</li>
+ *   <li><b>逐个执行与单工具自愈</b>：一步多个工具调用互不连坐，参数错误或异常只针对单工具回传自愈提示；</li>
+ *   <li><b>精细可观测</b>：每个工具独立统计执行耗时 {@code durationMs}，跑完 1 个立刻落库并推事件；</li>
+ *   <li><b>预留 Hook 切点</b>：后续可直接在此挂载 {@code PreToolUse / PostToolUse} 生命周期管道。</li>
  * </ol>
  */
 final class ToolStepExecutor {
@@ -63,7 +60,6 @@ final class ToolStepExecutor {
             Prompt currentPrompt,
             ChatResponse chatResponse,
             Map<String, ToolCallback> callbackMap,
-            Supplier<List<ScenePatch>> drainPendingPatches,
             RunContext ctx,
             RunJournal journal
     ) {
@@ -110,11 +106,7 @@ final class ToolStepExecutor {
             }
 
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-            // 消费式取出本次工具新产生的场景变更补丁（无任何具体工具名特判）
-            List<ScenePatch> deltaPatches = drainPendingPatches != null ? drainPendingPatches.get() : List.of();
-
-            // 每完成 1 个工具调用，立刻落库并把新增场景变更推给前端 Cesium
-            journal.recordToolResult(step, toolName, summaryForHistory, durationMs, deltaPatches);
+            journal.recordToolResult(step, toolName, summaryForHistory, durationMs);
             responses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, responseForModel));
         }
 

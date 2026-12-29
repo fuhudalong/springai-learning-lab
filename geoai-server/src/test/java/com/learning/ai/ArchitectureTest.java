@@ -126,4 +126,13 @@ class ArchitectureTest {
                     "com.learning.ai.server.."
             )
             .because("tool 是外部工具扩展域，不耦合运行时宿主与 HTTP 层");
+
+    /**
+     * 规则 8：纯通用 Agent Harness 零 GIS 领域耦合守门——禁止任何 GIS 场景包或地图专用类重新渗入。
+     */
+    @ArchTest
+    static final ArchRule harness_has_no_gis_domain_classes = noClasses()
+            .should().resideInAPackage("com.learning.ai.core.scene..")
+            .orShould().haveNameMatching(".*(ScenePatch|SceneState|SceneNode|Geocode|Military|GlobeControl|ClientMap|Cesium|LayerTools|EntityPlot).*")
+            .because("本仓已纯化为通用 Agent Harness，GIS 能力未来统一由独立项目 aiforgis 通过 MCP 接入");
 }

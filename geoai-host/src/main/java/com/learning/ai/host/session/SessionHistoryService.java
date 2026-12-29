@@ -1,25 +1,19 @@
 package com.learning.ai.host.session;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.learning.ai.core.protocol.HistoryEntry;
 import com.learning.ai.core.protocol.HistoryEventType;
 import com.learning.ai.core.protocol.HistoryStore;
 import com.learning.ai.core.protocol.RunStatus;
-import com.learning.ai.core.scene.SceneNode;
-import com.learning.ai.core.scene.ScenePatch;
-import com.learning.ai.core.scene.SceneState;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * 会话与线性事件日志服务（基于 Spring Data JPA + ScenePatch 事件溯源）。
+ * 纯通用会话与线性事件日志服务（基于 Spring Data JPA，零领域状态耦合）。
  */
 @Service
 public class SessionHistoryService implements HistoryStore {
@@ -45,23 +39,19 @@ public class SessionHistoryService implements HistoryStore {
 
     public record SessionDetailView(
             SessionView session,
-            List<HistoryEventView> events,
-            List<SceneNode> sceneNodes
+            List<HistoryEventView> events
     ) {
     }
 
     private final ChatSessionRepository sessionRepository;
     private final AgentHistoryRepository historyRepository;
-    private final ObjectMapper objectMapper;
 
     public SessionHistoryService(
             ChatSessionRepository sessionRepository,
-            AgentHistoryRepository historyRepository,
-            ObjectMapper objectMapper
+            AgentHistoryRepository historyRepository
     ) {
         this.sessionRepository = sessionRepository;
         this.historyRepository = historyRepository;
-        this.objectMapper = objectMapper;
     }
 
     public List<SessionView> listSessions() {
@@ -125,37 +115,6 @@ public class SessionHistoryService implements HistoryStore {
     }
 
     /**
-     * 把 ScenePatch 作为标准 SCENE_PATCH 事件落库。
-     */
-    @Override
-    @Transactional
-    public long appendScenePatch(String sessionId, String runId, ScenePatch patch) {
-        Map<String, Object> payload = objectMapper.convertValue(patch, new TypeReference<>() {});
-        String opName = patch != null && patch.op() != null ? patch.op().name() : "PATCH";
-        return appendEvent(sessionId, runId, RunStatus.RUNNING, HistoryEventType.SCENE_PATCH, opName, payload);
-    }
-
-    /**
-     * 记录用户在前端图层面板直接发起的手动场景修改（如开关图层显隐、调透明度、删图层/清空），
-     * 让刷新重放与大模型下一轮感知到的 SceneState 保持 100% 单一真相。
-     */
-    @Transactional
-    public boolean recordUiScenePatch(String sessionId, ScenePatch patch) {
-        if (sessionId == null || sessionId.isBlank() || patch == null || patch.op() == null) {
-            return false;
-        }
-        ChatSessionEntity session = sessionRepository.findById(sessionId).orElse(null);
-        if (session == null) {
-            return false;
-        }
-        Map<String, Object> payload = objectMapper.convertValue(patch, new TypeReference<>() {});
-        appendEvent(sessionId, "ui", RunStatus.COMPLETED, HistoryEventType.SCENE_PATCH, patch.op().name(), payload);
-        session.setUpdatedAt(OffsetDateTime.now());
-        sessionRepository.save(session);
-        return true;
-    }
-
-    /**
      * 按 seq 升序加载指定会话的历史事件，供 ContextProjector 投影上下文（单一真相源）。
      */
     @Override
@@ -169,29 +128,20 @@ public class SessionHistoryService implements HistoryStore {
                         e.getContent(),
                         e.getPayloadJson()
                 ))
+                .filter(e -> e.eventType() != null)
                 .toList();
     }
 
     /**
-     * 重放指定会话的所有历史 SCENE_PATCH 事件，重建当前的 SceneState。
-     */
-    @Override
-    public SceneState rebuildSceneState(String sessionId) {
-        List<AgentHistoryEntity> entries = historyRepository.findBySessionIdOrderBySeqAsc(sessionId);
-        return SceneState.replay(extractScenePatches(entries));
-    }
-
-    /**
-     * 加载会话完整详情：会话信息 + 线性历史事件 + 供前端声明式同步三维地球的 sceneNodes 存档快照。
+     * 加载会话完整详情：会话元信息 + 通用运行事件轨迹（自动忽略老库中残留的非通用事件类型）。
      */
     public SessionDetailView loadSessionDetail(String sessionId) {
         ChatSessionEntity session = sessionRepository.findById(sessionId).orElse(null);
         if (session == null) {
             return null;
         }
-        List<AgentHistoryEntity> entries = historyRepository.findBySessionIdOrderBySeqAsc(sessionId);
-        SceneState scene = SceneState.replay(extractScenePatches(entries));
-        List<HistoryEventView> views = entries.stream()
+        List<HistoryEventView> views = historyRepository.findBySessionIdOrderBySeqAsc(sessionId).stream()
+                .filter(e -> HistoryEventType.fromDbValue(e.getEventType()) != null)
                 .map(e -> new HistoryEventView(
                         e.getEntryId(),
                         e.getSeq(),
@@ -202,11 +152,11 @@ public class SessionHistoryService implements HistoryStore {
                         e.getCreatedAt()
                 ))
                 .toList();
-        return new SessionDetailView(toSessionView(session), views, scene.snapshot());
+        return new SessionDetailView(toSessionView(session), views);
     }
 
     /**
-     * 线性撤回：删除 targetSeq 之后的所有事件，并重新计算 SceneState 与 sceneNodes 快照。
+     * 线性撤回：删除 targetSeq 之后的所有事件。
      */
     @Transactional
     public SessionDetailView rollbackToSeq(String sessionId, long targetSeq) {
@@ -228,16 +178,6 @@ public class SessionHistoryService implements HistoryStore {
         }
         sessionRepository.deleteById(sessionId);
         return true;
-    }
-
-    private List<ScenePatch> extractScenePatches(List<AgentHistoryEntity> entries) {
-        List<ScenePatch> patches = new ArrayList<>();
-        for (AgentHistoryEntity e : entries) {
-            if ("SCENE_PATCH".equals(e.getEventType()) && e.getPayloadJson() != null) {
-                patches.add(objectMapper.convertValue(e.getPayloadJson(), ScenePatch.class));
-            }
-        }
-        return patches;
     }
 
     private SessionView toSessionView(ChatSessionEntity e) {

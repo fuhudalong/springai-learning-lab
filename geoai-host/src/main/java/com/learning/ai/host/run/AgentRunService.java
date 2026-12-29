@@ -1,8 +1,8 @@
 package com.learning.ai.host.run;
 
 import com.learning.ai.core.model.AgentEvent;
-import com.learning.ai.core.model.GeoAgentResponse;
-import com.learning.ai.host.agent.MainGeoAgent;
+import com.learning.ai.core.model.AgentRunResult;
+import com.learning.ai.host.agent.AgentOrchestrator;
 import com.learning.ai.host.session.SessionHistoryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * 轻量运行治理服务（orchestrator 的最小雏形，位于 Controller 与 GeoAgentEngine 之间）。
+ * 纯通用运行时治理服务（位于 Controller 与 AgentOrchestrator 之间）。
  *
  * 职责：
  * 1. 同一 sessionId 并发互斥（冲突时由 Controller 返回 409 Conflict）；
@@ -30,19 +30,16 @@ public class AgentRunService {
     public record RunHandle(String runId, String sessionId, AtomicBoolean cancelled) {
     }
 
-    private final MainGeoAgent mainGeoAgent;
+    private final AgentOrchestrator orchestrator;
     private final SessionHistoryService sessionHistoryService;
-    private final ClientToolBroker clientToolBroker;
     private final ConcurrentHashMap<String, RunHandle> activeRuns = new ConcurrentHashMap<>();
 
     public AgentRunService(
-            MainGeoAgent mainGeoAgent,
-            SessionHistoryService sessionHistoryService,
-            ClientToolBroker clientToolBroker
+            AgentOrchestrator orchestrator,
+            SessionHistoryService sessionHistoryService
     ) {
-        this.mainGeoAgent = mainGeoAgent;
+        this.orchestrator = orchestrator;
         this.sessionHistoryService = sessionHistoryService;
-        this.clientToolBroker = clientToolBroker;
     }
 
     public RunHandle tryAcquire(String sessionId) {
@@ -58,11 +55,10 @@ public class AgentRunService {
     public void cancel(RunHandle handle) {
         if (handle != null && handle.cancelled().compareAndSet(false, true)) {
             log.info("[Run] 收到取消信号 session={} runId={}", handle.sessionId(), handle.runId());
-            clientToolBroker.cancelRun(handle.runId());
         }
     }
 
-    public GeoAgentResponse execute(
+    public AgentRunResult execute(
             RunHandle handle,
             String message,
             String modelEndpointId,
@@ -70,10 +66,10 @@ public class AgentRunService {
             List<String> kbIds,
             Consumer<AgentEvent> eventSink
     ) {
-        return execute(handle, message, MainGeoAgent.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, kbIds, eventSink);
+        return execute(handle, message, AgentOrchestrator.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, kbIds, eventSink);
     }
 
-    public GeoAgentResponse execute(
+    public AgentRunResult execute(
             RunHandle handle,
             String message,
             int maxSteps,
@@ -84,7 +80,7 @@ public class AgentRunService {
     ) {
         try {
             sessionHistoryService.ensureSession(handle.sessionId(), message);
-            return mainGeoAgent.run(
+            return orchestrator.run(
                     handle.sessionId(),
                     handle.runId(),
                     message,

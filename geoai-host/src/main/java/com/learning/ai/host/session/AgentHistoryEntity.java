@@ -11,10 +11,9 @@ import java.time.OffsetDateTime;
 import java.util.Map;
 
 /**
- * agent_history 表的 JPA 实体（线性事件日志，对应 sql/02_memory_and_sessions.sql）。
+ * agent_history 表的 JPA 实体（纯通用线性运行事件日志，对应 sql/02_memory_and_sessions.sql）。
  *
- * 当前阶段只走线性 seq（不做分支与逻辑作废，保留表列供后续扩展）。
- * 通过按 seq 升序重放所有 SCENE_PATCH 事件，即可 100% 确定性地重建任意时刻的 SceneState。
+ * 当前阶段只走线性 seq（保留分支与逻辑作废列供后续扩展）。
  */
 @Entity
 @Table(name = "agent_history")
@@ -51,10 +50,6 @@ public class AgentHistoryEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "payload_json", columnDefinition = "jsonb")
     private Map<String, Object> payloadJson;
-
-    @JdbcTypeCode(SqlTypes.JSON)
-    @Column(name = "map_state_json", columnDefinition = "jsonb")
-    private Map<String, Object> mapStateJson;
 
     @Column(name = "deprecated", nullable = false)
     private boolean deprecated;
@@ -143,14 +138,6 @@ public class AgentHistoryEntity {
 
     public void setPayloadJson(Map<String, Object> payloadJson) {
         this.payloadJson = payloadJson;
-    }
-
-    public Map<String, Object> getMapStateJson() {
-        return mapStateJson;
-    }
-
-    public void setMapStateJson(Map<String, Object> mapStateJson) {
-        this.mapStateJson = mapStateJson;
     }
 
     public boolean isDeprecated() {

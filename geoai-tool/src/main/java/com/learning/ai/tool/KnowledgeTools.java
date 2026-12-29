@@ -13,9 +13,9 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * 宿主层知识库检索工具（对标 ba/host/knowledge_base.py，与 GeocodeTools 平级）。
+ * 宿主层知识库检索工具（对标 ba/host/knowledge_base.py，纯通用领域无关）。
  *
- * <p>作为 MainGeoAgent 与独立 com.learning.ai.rag 模块之间的唯一薄桥接：
+ * <p>作为 AgentOrchestrator 与独立 com.learning.ai.rag 模块之间的唯一薄桥接：
  * 1. 向大模型暴露 {@code searchKnowledge} 工具；
  * 2. 负责构造 {@code <knowledge_base_context>}（用户 @ 显式锁定库）或 {@code <available_knowledge_bases>}（自动路由目录）；
  * 3. 在返回结果中显式隔离防提示词注入边界，避免文档正文被误当成系统指令执行。</p>
@@ -29,11 +29,11 @@ public class KnowledgeTools {
         this.kbService = kbService;
     }
 
-    @Tool(description = "按语义检索私有知识库中的文档切片（历史文献、战史、规划、业务规范等）。"
-            + "当用户询问知识库/文档内容、@ 指定了知识库、或要求根据文献绘制地图/态势图时必须调用。"
+    @Tool(description = "按语义检索私有知识库中的文档切片（技术文档、规范、历史资料、业务手册等）。"
+            + "当用户询问知识库/文档内容、@ 指定了知识库、或需要依据私有资料作答时必须调用。"
             + "若首次检索结果不足，可改写同义关键词再查一次。")
     public String searchKnowledge(
-            @ToolParam(description = "语义检索词，例如：渡江战役 中集团 渡江路线 渡口") String query,
+            @ToolParam(description = "语义检索词，例如：接口规范 部署架构 异常处理") String query,
             @ToolParam(description = "可选：限定检索的知识库 ID 列表（如 [\"kb_xxx\"]）；为空时检索全部知识库", required = false) List<String> kbIds,
             @ToolParam(description = "可选：返回条数（默认 5，最大 10）", required = false) Integer topK
     ) {
@@ -108,7 +108,7 @@ public class KnowledgeTools {
             return "";
         }
         StringBuilder sb = new StringBuilder("\n\n<available_knowledge_bases>\n");
-        sb.append("系统当前可用知识库目录（仅在问题与下列知识库主题相关时调用 searchKnowledge，纯闲聊或普通地图指令无需检索）：\n");
+        sb.append("系统当前可用知识库目录（仅在问题与下列知识库主题相关时调用 searchKnowledge，纯闲聊或常识问答无需检索）：\n");
         for (KbCollectionView col : nonEmpty) {
             sb.append("- [id=\"").append(col.id()).append("\"] 《").append(escapeTag(col.name())).append("》");
             if (col.description() != null && !col.description().isBlank()) {
