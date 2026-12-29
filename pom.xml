@@ -11,26 +11,25 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.learning</groupId>
-    <artifactId>springai-learning-lab</artifactId>
-    <version>0.0.1-SNAPSHOT</version>
+    <groupId>com.harness</groupId>
+    <artifactId>agent-harness</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
-    <name>springai-learning-lab</name>
-    <description>GeoAI Workbench 后端（6 模块严格物理分层：core / rag / llm / tool / host / server）</description>
+    <name>agent-harness</name>
+    <description>通用 Agent Harness 后端（6 模块严格物理分层：core / rag / llm / tools / runtime / server）</description>
 
     <modules>
-        <module>geoai-core</module>
-        <module>geoai-rag</module>
-        <module>geoai-llm</module>
-        <module>geoai-tool</module>
-        <module>geoai-host</module>
-        <module>geoai-server</module>
+        <module>harness-core</module>
+        <module>harness-rag</module>
+        <module>harness-llm</module>
+        <module>harness-tools</module>
+        <module>harness-runtime</module>
+        <module>harness-server</module>
     </modules>
 
     <properties>
         <java.version>21</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <!-- Step 1 搬家阶段暂留 BOM，Step 2 切换至自研 LlmGateway 后可按需彻底剥离 Spring AI -->
         <spring-ai.version>1.1.2</spring-ai.version>
         <archunit.version>1.4.1</archunit.version>
     </properties>
@@ -47,37 +46,36 @@
 
             <!-- 6 个内部物理子模块统一版本管理 -->
             <dependency>
-                <groupId>com.learning</groupId>
-                <artifactId>geoai-core</artifactId>
+                <groupId>com.harness</groupId>
+                <artifactId>harness-core</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.learning</groupId>
-                <artifactId>geoai-rag</artifactId>
+                <groupId>com.harness</groupId>
+                <artifactId>harness-rag</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.learning</groupId>
-                <artifactId>geoai-llm</artifactId>
+                <groupId>com.harness</groupId>
+                <artifactId>harness-llm</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.learning</groupId>
-                <artifactId>geoai-tool</artifactId>
+                <groupId>com.harness</groupId>
+                <artifactId>harness-tools</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.learning</groupId>
-                <artifactId>geoai-host</artifactId>
+                <groupId>com.harness</groupId>
+                <artifactId>harness-runtime</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>
-                <groupId>com.learning</groupId>
-                <artifactId>geoai-server</artifactId>
+                <groupId>com.harness</groupId>
+                <artifactId>harness-server</artifactId>
                 <version>${project.version}</version>
             </dependency>
 
-            <!-- ArchUnit 架构守门测试 -->
             <dependency>
                 <groupId>com.tngtech.archunit</groupId>
                 <artifactId>archunit-junit5</artifactId>

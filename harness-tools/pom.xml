@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.harness</groupId>
+        <artifactId>agent-harness</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>harness-tools</artifactId>
+    <name>harness-tools</name>
+    <description>外部工具扩展域（知识库检索、后续 Docker 沙盒工具与动态 MCP Client 工具适配）</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.harness</groupId>
+            <artifactId>harness-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.harness</groupId>
+            <artifactId>harness-rag</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-context</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+</project>
