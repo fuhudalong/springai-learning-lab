@@ -37,8 +37,11 @@ public class AgentLoop {
 
     private static final Logger log = LoggerFactory.getLogger(AgentLoop.class);
 
+    private static final int KEEP_RECENT_TOOL_TURNS_IN_LOOP = 2;
+
     private final ModelProvider modelProvider;
     private final HistoryStore historyStore;
+    private final ContextProjector contextProjector;
     private final ModelStepStreamer stepStreamer;
     private final ToolStepExecutor toolExecutor;
 
@@ -49,8 +52,9 @@ public class AgentLoop {
     ) {
         this.modelProvider = modelProvider;
         this.historyStore = historyStore;
+        this.contextProjector = contextProjector != null ? contextProjector : new ContextProjector();
         this.stepStreamer = new ModelStepStreamer();
-        this.toolExecutor = new ToolStepExecutor(contextProjector != null ? contextProjector : new ContextProjector());
+        this.toolExecutor = new ToolStepExecutor(this.contextProjector);
     }
 
     /**
@@ -99,7 +103,14 @@ public class AgentLoop {
                 boolean isFinalStep = (step == safeMaxSteps);
                 journal.emitStepStart(step);
 
-                Prompt requestPrompt = isFinalStep ? buildFinalWrapUpPrompt(prompt) : prompt;
+                Prompt basePrompt = isFinalStep ? buildFinalWrapUpPrompt(prompt) : prompt;
+                // 单轮多步防雪球：保留最近 2 步工具原始输出，自动折叠更早的超长工具响应
+                List<Message> foldedInstructions = contextProjector.foldStaleToolOutputs(
+                        basePrompt.getInstructions(), KEEP_RECENT_TOOL_TURNS_IN_LOOP
+                );
+                Prompt requestPrompt = (foldedInstructions == basePrompt.getInstructions())
+                        ? basePrompt
+                        : new Prompt(foldedInstructions, basePrompt.getOptions());
                 ModelStepStreamer.StepOutput out = stepStreamer.streamStep(chatModel, requestPrompt, step, ctx);
                 if (ctx.isCancelled() || out.response() == null) {
                     return journal.cancel(step, "during_llm_stream", safeGet(allPatchesSupplier));

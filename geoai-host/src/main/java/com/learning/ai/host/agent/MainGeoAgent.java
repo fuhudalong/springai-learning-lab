@@ -139,13 +139,13 @@ public class MainGeoAgent {
         // 主智能体隐藏底层原子工具 inspectMapScreenshot，凡是看图/视觉质检统一走 delegateToVisionInspector 子智能体
         ToolCallback[] mainCallbacks = toolset.excluding(Set.of("inspectMapScreenshot"));
 
-        // 3. 投影上下文（附加知识库目录 / @ 选库说明）并交给纯通用 AgentLoop 执行
-        String effectiveSystemPrompt = MAIN_SYSTEM_PROMPT + knowledgeTools.buildKnowledgeContextNote(kbIds);
+        // 3. 动静分离投影上下文：SystemMessage 保持 100% 纯静态吃满 KV Cache，地球状态与 @知识库随本轮 <turn_context> 动态注入
+        String kbContextNote = knowledgeTools.buildKnowledgeContextNote(kbIds);
         AgentProfile profile = new AgentProfile(
-                "main", ModelRole.SMART, effectiveSystemPrompt, safeMaxSteps, modelEndpointId, thinkingLevel
+                "main", ModelRole.SMART, MAIN_SYSTEM_PROMPT, safeMaxSteps, modelEndpointId, thinkingLevel
         );
         List<Message> initialMessages = contextProjector.project(
-                profile.systemPrompt(), priorHistory, sceneState, userInput
+                profile.systemPrompt(), priorHistory, sceneState, kbContextNote, userInput
         );
 
         return agentLoop.execute(

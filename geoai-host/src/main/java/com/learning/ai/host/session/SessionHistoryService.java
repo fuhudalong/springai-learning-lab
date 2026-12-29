@@ -164,6 +164,7 @@ public class SessionHistoryService implements HistoryStore {
                 .map(e -> new HistoryEntry(
                         e.getSeq(),
                         e.getRunId(),
+                        RunStatus.fromDbValue(e.getRunStatus()),
                         HistoryEventType.fromDbValue(e.getEventType()),
                         e.getContent(),
                         e.getPayloadJson()

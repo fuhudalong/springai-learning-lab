@@ -15,10 +15,7 @@ public class AiClientConfig {
 
     @Bean
     public ContextProjector contextProjector() {
-        return new ContextProjector(
-                ContextProjector.DEFAULT_MAX_HISTORY_MESSAGES,
-                ContextProjector.DEFAULT_MAX_TOOL_OUTPUT_CHARS
-        );
+        return new ContextProjector();
     }
 
     /**

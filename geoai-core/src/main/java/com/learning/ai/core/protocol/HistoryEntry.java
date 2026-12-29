@@ -8,6 +8,7 @@ import java.util.Map;
 public record HistoryEntry(
         long seq,
         String runId,
+        RunStatus runStatus,
         HistoryEventType eventType,
         String content,
         Map<String, Object> payload
