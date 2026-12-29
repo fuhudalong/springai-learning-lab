@@ -7,8 +7,10 @@ import com.harness.runtime.session.persistence.ChatSessionRepository;
 
 import com.harness.core.model.HistoryEntry;
 import com.harness.core.model.HistoryEventType;
+import com.harness.core.spi.ExecutionRuntime;
 import com.harness.core.spi.HistoryStore;
 import com.harness.core.model.RunStatus;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -50,13 +52,16 @@ public class SessionHistoryService implements HistoryStore {
 
     private final ChatSessionRepository sessionRepository;
     private final AgentHistoryRepository historyRepository;
+    private final ObjectProvider<ExecutionRuntime> executionRuntimeProvider;
 
     public SessionHistoryService(
             ChatSessionRepository sessionRepository,
-            AgentHistoryRepository historyRepository
+            AgentHistoryRepository historyRepository,
+            ObjectProvider<ExecutionRuntime> executionRuntimeProvider
     ) {
         this.sessionRepository = sessionRepository;
         this.historyRepository = historyRepository;
+        this.executionRuntimeProvider = executionRuntimeProvider;
     }
 
     public List<SessionView> listSessions() {
@@ -182,6 +187,13 @@ public class SessionHistoryService implements HistoryStore {
             return false;
         }
         sessionRepository.deleteById(sessionId);
+        // 联动释放该会话关联的沙盒容器与宿主机工作区，避免孤儿容器堆积
+        if (executionRuntimeProvider != null) {
+            ExecutionRuntime rt = executionRuntimeProvider.getIfAvailable();
+            if (rt != null) {
+                rt.dropSession(sessionId, true);
+            }
+        }
         return true;
     }
 

@@ -16,13 +16,14 @@
     <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>agent-harness</name>
-    <description>通用 Agent Harness 后端（6 模块严格物理分层：core / rag / llm / tools / runtime / server）</description>
+    <description>通用 Agent Harness 后端（7 模块严格物理分层：core / rag / llm / tools / sandbox / runtime / server）</description>
 
     <modules>
         <module>harness-core</module>
         <module>harness-rag</module>
         <module>harness-llm</module>
         <module>harness-tools</module>
+        <module>harness-sandbox</module>
         <module>harness-runtime</module>
         <module>harness-server</module>
     </modules>
@@ -32,6 +33,7 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <spring-ai.version>1.1.2</spring-ai.version>
         <archunit.version>1.4.1</archunit.version>
+        <docker-java.version>3.7.1</docker-java.version>
     </properties>
 
     <dependencyManagement>
@@ -67,6 +69,11 @@
             </dependency>
             <dependency>
                 <groupId>com.harness</groupId>
+                <artifactId>harness-sandbox</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.harness</groupId>
                 <artifactId>harness-runtime</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -74,6 +81,18 @@
                 <groupId>com.harness</groupId>
                 <artifactId>harness-server</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+
+            <!-- Docker 沙盒引擎官方 Java SDK（HttpClient 5 传输层，原生支持 Windows Named Pipe 与 Linux Unix Socket） -->
+            <dependency>
+                <groupId>com.github.docker-java</groupId>
+                <artifactId>docker-java-core</artifactId>
+                <version>${docker-java.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.docker-java</groupId>
+                <artifactId>docker-java-transport-httpclient5</artifactId>
+                <version>${docker-java.version}</version>
             </dependency>
 
             <dependency>

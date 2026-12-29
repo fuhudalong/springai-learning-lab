@@ -33,6 +33,10 @@
         </dependency>
         <dependency>
             <groupId>com.harness</groupId>
+            <artifactId>harness-sandbox</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.harness</groupId>
             <artifactId>harness-runtime</artifactId>
         </dependency>
 
