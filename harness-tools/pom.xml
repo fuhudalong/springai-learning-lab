@@ -12,7 +12,7 @@
 
     <artifactId>harness-tools</artifactId>
     <name>harness-tools</name>
-    <description>外部工具扩展域（知识库检索、后续 Docker 沙盒工具与动态 MCP Client 工具适配）</description>
+    <description>自研 ToolHost 与 MCPHub 工具注册底座（双命名空间路由、热插拔、权限裁剪、内置/知识库/未来沙盒与 MCP 提供方）</description>
 
     <dependencies>
         <dependency>
@@ -26,6 +26,14 @@
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-context</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
         </dependency>
 
         <dependency>

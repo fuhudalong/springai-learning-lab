@@ -3,40 +3,29 @@ package com.harness.runtime.orchestrator;
 import com.harness.core.agent.AgentLoop;
 import com.harness.core.agent.AgentProfile;
 import com.harness.core.agent.JournalMode;
-import com.harness.core.model.ContextBlock;
 import com.harness.core.context.ContextProjector;
-import com.harness.core.spi.ContextProvider;
 import com.harness.core.model.AgentEvent;
 import com.harness.core.model.AgentRunResult;
+import com.harness.core.model.ContextBlock;
+import com.harness.core.model.ContextRef;
 import com.harness.core.model.HistoryEntry;
 import com.harness.core.model.HistoryEventType;
-import com.harness.core.spi.HistoryStore;
 import com.harness.core.model.ModelRole;
 import com.harness.core.model.RunStatus;
-import com.harness.core.tool.PlanTools;
-import com.harness.core.tool.Toolset;
-import com.harness.tools.knowledge.KnowledgeTools;
+import com.harness.core.spi.ContextProvider;
+import com.harness.core.spi.HistoryStore;
+import com.harness.core.spi.ToolRegistry;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.tool.ToolCallback;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * 纯通用 Agent 宿主编排器（替代旧的 MainGeoAgent，零 GIS/业务领域硬编码）。
- *
- * <h3>核心职责</h3>
- * <ol>
- *   <li>加载线性会话历史并写入本轮 {@code USER_MESSAGE}；</li>
- *   <li>收集外挂 {@link ContextProvider} 产出的动态 {@link ContextBlock}（如 @知识库、未来 MCP Resources）；</li>
- *   <li>装配通用工具集（{@link PlanTools}、{@link KnowledgeTools} 与未来动态挂载的 MCP 工具），经 {@link Toolset} 门禁校验；</li>
- *   <li>组装 {@link AgentProfile} 与动静分离的上下文消息，驱动纯通用的 {@link AgentLoop}。</li>
- * </ol>
+ * 纯通用 Agent 宿主编排器（彻底零业务领域参数：工具全走 {@link ToolRegistry}，动态上下文切片全走强类型 {@link ContextRef} + {@link ContextProvider}）。
  */
 @Component
 public class AgentOrchestrator {
@@ -48,27 +37,27 @@ public class AgentOrchestrator {
             1. 普通问答直接用简洁准确的中文回复，不要调用无关工具。
             2. 需要调用工具获取信息或执行操作时，必须直接发起真实 Tool Call；严禁在正文里输出伪造的工具调用 JSON 或虚构工具结果。
             3. 遇到 3 步以上的复杂多阶段任务时，先调用 updatePlan 列出清晰步骤，并在推进过程中及时更新状态。
-            4. 当用户 @ 指定了知识库或询问私有文档内容时，优先调用 searchKnowledge 检索原文；回答时标注引用文档名与章节，查不到就如实说明，严禁编造。
+            4. 当上下文中提示存在相关知识库或外部资源时，按需调用对应工具检索原文；回答时注明引用来源，查不到就如实说明，严禁编造。
             5. 所有工具执行完毕后，用结构清晰、简洁的中文总结结果。
             """;
 
     private final AgentLoop agentLoop;
     private final HistoryStore historyStore;
     private final ContextProjector contextProjector;
-    private final KnowledgeTools knowledgeTools;
+    private final ToolRegistry toolRegistry;
     private final List<ContextProvider> contextProviders;
 
     public AgentOrchestrator(
             AgentLoop agentLoop,
             HistoryStore historyStore,
             ContextProjector contextProjector,
-            KnowledgeTools knowledgeTools,
+            ToolRegistry toolRegistry,
             List<ContextProvider> contextProviders
     ) {
         this.agentLoop = agentLoop;
         this.historyStore = historyStore;
         this.contextProjector = contextProjector;
-        this.knowledgeTools = knowledgeTools;
+        this.toolRegistry = toolRegistry;
         this.contextProviders = contextProviders != null ? List.copyOf(contextProviders) : List.of();
     }
 
@@ -79,7 +68,7 @@ public class AgentOrchestrator {
             int maxSteps,
             String modelEndpointId,
             String thinkingLevel,
-            List<String> kbIds,
+            List<ContextRef> contextRefs,
             BooleanSupplier isCancelled,
             Consumer<AgentEvent> eventSink
     ) {
@@ -89,15 +78,10 @@ public class AgentOrchestrator {
         List<HistoryEntry> priorHistory = historyStore.loadHistory(sessionId);
         historyStore.appendEvent(sessionId, runId, RunStatus.RUNNING, HistoryEventType.USER_MESSAGE, userInput, Map.of());
 
-        // 2. 组装通用工具池（内置进度规划 + 知识库检索；未来无缝追加动态 MCP 工具）
-        List<Object> toolBeans = new ArrayList<>();
-        toolBeans.add(new PlanTools(eventSink));
-        toolBeans.add(knowledgeTools);
-        Toolset toolset = Toolset.from(toolBeans);
-        ToolCallback[] mainCallbacks = toolset.excluding(Set.of());
+        // 2. 通过全部已注册 ContextProvider 插件收集轻量动态上下文切片（零魔法 Map key）
+        List<ContextBlock> dynamicBlocks = collectDynamicContexts(sessionId, runId, userInput, contextRefs);
 
-        // 3. 收集全部动态上下文块（保持 SystemMessage 100% 纯静态以命中 KV Cache）
-        List<ContextBlock> dynamicBlocks = collectDynamicContexts(sessionId, runId, userInput, kbIds);
+        // 3. 构造纯静态 SystemMessage + 动静分离消息列表，交由 AgentLoop 驱动统一 ToolRegistry
         AgentProfile profile = new AgentProfile(
                 "main", ModelRole.SMART, DEFAULT_SYSTEM_PROMPT, safeMaxSteps, modelEndpointId, thinkingLevel
         );
@@ -110,7 +94,7 @@ public class AgentOrchestrator {
                 sessionId,
                 runId,
                 initialMessages,
-                mainCallbacks,
+                toolRegistry,
                 JournalMode.FULL,
                 isCancelled,
                 eventSink
@@ -121,15 +105,10 @@ public class AgentOrchestrator {
             String sessionId,
             String runId,
             String userInput,
-            List<String> kbIds
+            List<ContextRef> contextRefs
     ) {
         List<ContextBlock> blocks = new ArrayList<>();
-        String kbNote = knowledgeTools.buildKnowledgeContextNote(kbIds);
-        if (kbNote != null && !kbNote.isBlank()) {
-            blocks.add(new ContextBlock("rag:kb", null, kbNote, 50));
-        }
-
-        ContextProvider.Request req = new ContextProvider.Request(sessionId, runId, userInput, Map.of());
+        ContextProvider.Request req = new ContextProvider.Request(sessionId, runId, userInput, contextRefs);
         for (ContextProvider provider : contextProviders) {
             if (provider != null) {
                 provider.provide(req).filter(ContextBlock::isPresent).ifPresent(blocks::add);

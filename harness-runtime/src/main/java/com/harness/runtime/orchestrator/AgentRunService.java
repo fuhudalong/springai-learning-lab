@@ -2,6 +2,7 @@ package com.harness.runtime.orchestrator;
 
 import com.harness.core.model.AgentEvent;
 import com.harness.core.model.AgentRunResult;
+import com.harness.core.model.ContextRef;
 import com.harness.runtime.session.SessionHistoryService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,12 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
- * 纯通用运行时治理服务（位于 Controller 与 AgentOrchestrator 之间）。
- *
- * 职责：
- * 1. 同一 sessionId 并发互斥（冲突时由 Controller 返回 409 Conflict）；
- * 2. 绑定 runId 与取消标志 AtomicBoolean，SSE 断开/超时时及时刹车；
- * 3. 确保 chat_session 记录存在并更新最近活跃时间与默认标题。
+ * 纯通用运行时治理服务（同会话并发互斥 409 + runId + 取消信号 + 会话懒创建）。
  */
 @Service
 public class AgentRunService {
@@ -62,10 +58,10 @@ public class AgentRunService {
             String message,
             String modelEndpointId,
             String thinkingLevel,
-            List<String> kbIds,
+            List<ContextRef> contextRefs,
             Consumer<AgentEvent> eventSink
     ) {
-        return execute(handle, message, AgentOrchestrator.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, kbIds, eventSink);
+        return execute(handle, message, AgentOrchestrator.DEFAULT_MAX_STEPS, modelEndpointId, thinkingLevel, contextRefs, eventSink);
     }
 
     public AgentRunResult execute(
@@ -74,7 +70,7 @@ public class AgentRunService {
             int maxSteps,
             String modelEndpointId,
             String thinkingLevel,
-            List<String> kbIds,
+            List<ContextRef> contextRefs,
             Consumer<AgentEvent> eventSink
     ) {
         try {
@@ -86,7 +82,7 @@ public class AgentRunService {
                     maxSteps,
                     modelEndpointId,
                     thinkingLevel,
-                    kbIds,
+                    contextRefs,
                     handle.cancelled()::get,
                     eventSink
             );

@@ -61,7 +61,7 @@ public class AgentController {
                         message,
                         request.modelEndpointId(),
                         request.thinkingLevel(),
-                        request.kbIds(),
+                        request.effectiveContextRefs(),
                         event -> {
                             if (handle.cancelled().get()) {
                                 throw new IllegalStateException("任务已取消（客户端断开或超时）");

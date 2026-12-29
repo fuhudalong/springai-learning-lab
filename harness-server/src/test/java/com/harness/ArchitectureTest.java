@@ -1,5 +1,6 @@
 package com.harness;
 
+import com.harness.core.spi.ContextProvider;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.junit.AnalyzeClasses;
 import com.tngtech.archunit.junit.ArchTest;
@@ -71,13 +72,13 @@ class ArchitectureTest {
             .because("core 对象由 runtime.config 通过 @Bean 显式装配，core 自身不感知 Spring 容器");
 
     /**
-     * 规则 4：纯循环引擎 core.agent 禁止反向依赖任何具体工具包（core.tool）。
+     * 规则 4：全仓禁用 Spring AI @Tool / @ToolParam 注解反射，强制统一走自研 ToolProvider + ToolRegistry（支撑 MCPHub 动态聚合）。
      */
     @ArchTest
-    static final ArchRule core_agent_loop_is_tool_agnostic = noClasses()
-            .that().resideInAPackage("com.harness.core.agent..")
-            .should().dependOnClassesThat().resideInAPackage("com.harness.core.tool..")
-            .because("core.agent 是纯通用循环引擎，不能硬编码或依赖具体工具");
+    static final ArchRule no_spring_ai_tool_annotations = noClasses()
+            .that().resideInAPackage("com.harness..")
+            .should().dependOnClassesThat().resideInAPackage("org.springframework.ai.tool.annotation..")
+            .because("工具层已全面切换至自研 ToolProvider + ToolRegistry，严禁回退使用 @Tool 注解反射");
 
     /**
      * 规则 5：独立 RAG 模块不反向依赖其他任何内部模块（可随时独立拆成微服务）。
@@ -127,4 +128,13 @@ class ArchitectureTest {
             .should().resideInAPackage("com.harness.core.scene..")
             .orShould().haveNameMatching(".*(ScenePatch|SceneState|SceneNode|Geocode|Military|GlobeControl|ClientMap|Cesium|LayerTools|EntityPlot).*")
             .because("本仓已纯化为通用 Agent Harness，GIS 能力统一由独立项目 aiforgis 通过 MCP 接入");
+
+    /**
+     * 规则 9：工具提供方与上下文切片提供方严格分离（工具只管执行动作，上下文切片归 runtime/context/ 装配）。
+     */
+    @ArchTest
+    static final ArchRule tools_do_not_implement_context_provider = noClasses()
+            .that().resideInAPackage("com.harness.tools..")
+            .should().implement(ContextProvider.class)
+            .because("tools 层只负责 ToolProvider 工具定义与执行；动态上下文切片提供者应独立放在 runtime.context 中");
 }

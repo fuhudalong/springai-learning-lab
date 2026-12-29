@@ -1,7 +1,14 @@
 package com.harness.core.agent;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.harness.core.context.ContextProjector;
+import com.harness.core.model.ApprovalDecision;
+import com.harness.core.model.ApprovalResult;
+import com.harness.core.model.ToolCallContext;
+import com.harness.core.model.ToolResult;
+import com.harness.core.spi.ToolApproval;
+import com.harness.core.spi.ToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -9,27 +16,29 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.tool.ToolCallback;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
- * 单步工具逐个执行器（包级私有，零领域耦合，取代原先黑盒整批执行的 {@code ToolCallingManager}）。
+ * 单步工具逐个执行器（完全脱离 Spring AI ToolCallback 反射黑盒，直接驱动自研 {@link ToolRegistry}）。
  *
- * <h3>核心职责</h3>
+ * <h3>执行流水线</h3>
  * <ol>
- *   <li><b>逐个执行与单工具自愈</b>：一步多个工具调用互不连坐，参数错误或异常只针对单工具回传自愈提示；</li>
- *   <li><b>精细可观测</b>：每个工具独立统计执行耗时 {@code durationMs}，跑完 1 个立刻落库并推事件；</li>
- *   <li><b>预留 Hook 切点</b>：后续可直接在此挂载 {@code PreToolUse / PostToolUse} 生命周期管道。</li>
+ *   <li>解析大模型传入的参数 JSON 为 {@code Map<String, Object>}（坏 JSON 立即触发单工具自愈反馈）；</li>
+ *   <li>通过 {@link ToolRegistry#resolveFromLlm} 反查全局唯一的 {@code runtimeName (provider:local)}；</li>
+ *   <li>经过 {@link ToolApproval} 审批切口（支持放行、改写参数或拦截拒绝）；</li>
+ *   <li>调用 {@link ToolRegistry#callByRuntimeName} 获取强类型 {@link ToolResult}（无多余双引号转义）；</li>
+ *   <li>执行超长输出截断并落库/推送 SSE 事件。</li>
  * </ol>
  */
 final class ToolStepExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(ToolStepExecutor.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final ContextProjector contextProjector;
 
@@ -37,35 +46,19 @@ final class ToolStepExecutor {
         this.contextProjector = contextProjector;
     }
 
-    /**
-     * 将 ToolCallback 数组按工具名索引为字典，方便按名字 O(1) 查找执行。
-     */
-    static Map<String, ToolCallback> indexCallbacks(ToolCallback[] callbacks) {
-        Map<String, ToolCallback> map = new LinkedHashMap<>();
-        if (callbacks != null) {
-            for (ToolCallback cb : callbacks) {
-                if (cb != null && cb.getToolDefinition() != null) {
-                    map.put(cb.getToolDefinition().name(), cb);
-                }
-            }
-        }
-        return map;
-    }
-
-    /**
-     * 逐个执行本步模型请求的全部 toolCalls，并返回拼好 ToolResponseMessage 的下一轮对话历史。
-     */
     List<Message> executeTools(
             int step,
             Prompt currentPrompt,
             ChatResponse chatResponse,
-            Map<String, ToolCallback> callbackMap,
+            ToolRegistry toolRegistry,
+            ToolApproval toolApproval,
             RunContext ctx,
             RunJournal journal
     ) {
         AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
         List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
         List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>(toolCalls.size());
+        ToolApproval safeApproval = toolApproval != null ? toolApproval : ToolApproval.allowAll();
 
         for (AssistantMessage.ToolCall tc : toolCalls) {
             if (ctx.isCancelled()) {
@@ -75,43 +68,84 @@ final class ToolStepExecutor {
             journal.recordToolCall(step, tc);
             long startNs = System.nanoTime();
 
-            String toolName = tc.name();
-            ToolCallback callback = callbackMap.get(toolName);
-            String responseForModel;
-            String summaryForHistory;
+            String llmToolName = tc.name();
+            String rawArgsJson = (tc.arguments() == null || tc.arguments().isBlank()) ? "{}" : tc.arguments();
+            ToolCallContext callContext = new ToolCallContext(
+                    ctx.sessionId(),
+                    ctx.runId(),
+                    ctx.agentName(),
+                    tc.id(),
+                    step,
+                    ctx::emit,
+                    Map.of()
+            );
 
-            if (callback == null) {
-                String feedback = "未知工具 [" + toolName + "]，请从当前可用工具列表中选择正确的工具名重新调用。";
-                responseForModel = feedback;
-                summaryForHistory = "[未知工具自愈] " + feedback;
+            ToolResult result;
+            String summaryPrefix = llmToolName + ": ";
+
+            Optional<String> runtimeNameOpt = toolRegistry != null
+                    ? toolRegistry.resolveFromLlm(llmToolName)
+                    : Optional.empty();
+
+            if (runtimeNameOpt.isEmpty()) {
+                result = ToolResult.error("未知工具 [" + llmToolName + "]，请从当前可用工具列表中选择正确的工具名重新调用。");
+                summaryPrefix = "[未知工具自愈] ";
             } else {
+                String runtimeName = runtimeNameOpt.get();
+                Map<String, Object> parsedArgs = null;
+                Exception parseError = null;
                 try {
-                    String safeJsonArgs = (tc.arguments() == null || tc.arguments().isBlank())
-                            ? "{}"
-                            : tc.arguments();
-                    // Spring AI 默认会把 String 返回值再做一次 JSON 序列化（套上双引号并转义 \n，如 "\"结果\\n...\""），
-                    // 这里自动剥离外层多余 JSON 引号，既让前端轨迹可读，也防止 DeepSeek-V3 模仿转义字符串幻觉出假工具结果！
-                    String rawResult = unwrapJsonString(callback.call(safeJsonArgs));
-                    String truncated = contextProjector.truncateToolOutput(rawResult);
-                    responseForModel = truncated;
-                    summaryForHistory = toolName + ": " + truncated;
+                    parsedArgs = JSON.readValue(rawArgsJson, MAP_TYPE);
+                    if (parsedArgs == null) {
+                        parsedArgs = Map.of();
+                    }
                 } catch (Exception ex) {
-                    String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-                    log.warn("[Agent] session={} runId={} step={} tool={} 参数解析或执行异常，触发单工具自愈: {}",
-                            ctx.sessionId(), ctx.runId(), step, toolName, errMsg);
-                    responseForModel = "工具 [" + toolName
-                            + "] 参数解析或执行失败（请务必使用标准双引号 JSON 并核对参数名与类型后重试）：" + errMsg;
-                    summaryForHistory = "[已触发自愈重调] " + toolName + ": " + errMsg;
+                    parseError = ex;
+                }
+
+                if (parseError != null) {
+                    String errMsg = parseError.getMessage() != null ? parseError.getMessage() : parseError.getClass().getSimpleName();
+                    log.warn("[Agent] session={} runId={} step={} tool={} 参数 JSON 解析失败: {}",
+                            ctx.sessionId(), ctx.runId(), step, runtimeName, errMsg);
+                    result = ToolResult.error("工具 [" + llmToolName
+                            + "] 参数解析失败（请务必使用标准双引号 JSON 并核对参数名与类型后重试）：" + errMsg);
+                    summaryPrefix = "[参数自愈] " + llmToolName + ": ";
+                } else {
+                    ApprovalResult approval = safeApproval.check(runtimeName, parsedArgs, callContext);
+                    if (approval != null && approval.decision() != ApprovalDecision.APPROVE) {
+                        String reason = (approval.reason() != null && !approval.reason().isBlank())
+                                ? approval.reason()
+                                : "工具调用已被安全策略拦截";
+                        result = ToolResult.error("【审批拦截】" + reason);
+                        summaryPrefix = "[审批拦截] " + llmToolName + ": ";
+                    } else {
+                        Map<String, Object> effectiveArgs = (approval != null && approval.modifiedArguments() != null)
+                                ? approval.modifiedArguments()
+                                : parsedArgs;
+                        try {
+                            result = toolRegistry.callByRuntimeName(runtimeName, effectiveArgs, callContext);
+                            if (result.isError()) {
+                                summaryPrefix = "[工具错误] " + llmToolName + ": ";
+                            }
+                        } catch (Exception ex) {
+                            String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                            log.warn("[Agent] session={} runId={} step={} tool={} 执行异常，触发单工具自愈: {}",
+                                    ctx.sessionId(), ctx.runId(), step, runtimeName, errMsg);
+                            result = ToolResult.error("工具 [" + llmToolName + "] 执行异常：" + errMsg);
+                            summaryPrefix = "[执行异常自愈] " + llmToolName + ": ";
+                        }
+                    }
                 }
             }
 
+            String truncated = contextProjector.truncateToolOutput(result.output());
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
-            journal.recordToolResult(step, toolName, summaryForHistory, durationMs);
-            responses.add(new ToolResponseMessage.ToolResponse(tc.id(), toolName, responseForModel));
+            journal.recordToolResult(step, llmToolName, summaryPrefix + truncated, durationMs);
+            responses.add(new ToolResponseMessage.ToolResponse(tc.id(), llmToolName, truncated));
         }
 
         // 构造回喂给下一步大模型的历史消息：工具调用步的 AssistantMessage 保持 content=""、只保留纯净 toolCalls，
-        // 严格对齐 DeepSeek-V3 / Qwen / OpenAI 的 Function Calling 训练分布，防止多步循环中途退化成纯文本伪造 JSON！
+        // 严格对齐 DeepSeek-V3 / Qwen / OpenAI 的 Function Calling 训练分布
         AssistantMessage cleanToolCallTurn = AssistantMessage.builder()
                 .content("")
                 .toolCalls(toolCalls)
@@ -121,20 +155,5 @@ final class ToolStepExecutor {
         nextHistory.add(cleanToolCallTurn);
         nextHistory.add(ToolResponseMessage.builder().responses(responses).build());
         return nextHistory;
-    }
-
-    private static String unwrapJsonString(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        String trimmed = raw.trim();
-        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
-            try {
-                return JSON.readValue(trimmed, String.class);
-            } catch (Exception ignored) {
-                // 非标准 JSON 字符串则原样保留
-            }
-        }
-        return raw;
     }
 }
