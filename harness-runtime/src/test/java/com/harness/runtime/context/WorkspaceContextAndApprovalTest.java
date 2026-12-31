@@ -1,17 +1,17 @@
 package com.harness.runtime.context;
 
-import com.harness.core.model.ApprovalDecision;
-import com.harness.core.model.ApprovalResult;
+import com.harness.core.model.tool.ApprovalDecision;
+import com.harness.core.model.tool.ApprovalResult;
 import com.harness.core.model.ContextBlock;
 import com.harness.core.model.ContextRef;
-import com.harness.core.model.EditResult;
-import com.harness.core.model.ExecuteResult;
-import com.harness.core.model.GrepMatch;
-import com.harness.core.model.LsEntry;
-import com.harness.core.model.ReadResult;
-import com.harness.core.model.SandboxStatus;
-import com.harness.core.model.ToolCallContext;
-import com.harness.core.model.WriteResult;
+import com.harness.core.model.sandbox.EditResult;
+import com.harness.core.model.sandbox.ExecuteResult;
+import com.harness.core.model.sandbox.GrepMatch;
+import com.harness.core.model.sandbox.LsEntry;
+import com.harness.core.model.sandbox.ReadResult;
+import com.harness.core.model.sandbox.SandboxStatus;
+import com.harness.core.model.tool.ToolCallContext;
+import com.harness.core.model.sandbox.WriteResult;
 import com.harness.core.spi.ContextProvider;
 import com.harness.core.spi.ExecutionRuntime;
 import com.harness.runtime.sandbox.SandboxToolApproval;
@@ -70,19 +70,20 @@ class WorkspaceContextAndApprovalTest {
         SandboxToolApproval approval = new SandboxToolApproval();
         ToolCallContext ctx = new ToolCallContext("s1", "r1", "main", "tc1", 1, null, Map.of());
 
-        ApprovalResult safe = approval.check("Bash", Map.of("command", "python3 analyze.py"), ctx);
+        // 真实运行期 DefaultToolRegistry 传入的 runtimeName 为 "bash:Bash"，必须同样生效
+        ApprovalResult safe = approval.check("bash:Bash", Map.of("command", "python3 analyze.py"), ctx);
         assertEquals(ApprovalDecision.APPROVE, safe.decision());
 
-        ApprovalResult rmRoot = approval.check("Bash", Map.of("command", "rm -rf /"), ctx);
+        ApprovalResult rmRoot = approval.check("bash:Bash", Map.of("command", "rm -rf /"), ctx);
         assertEquals(ApprovalDecision.DENY, rmRoot.decision());
 
-        ApprovalResult dockerSock = approval.check("Bash", Map.of("command", "curl --unix-socket /var/run/docker.sock http://localhost/info"), ctx);
+        ApprovalResult dockerSock = approval.check("bash:Bash", Map.of("command", "curl --unix-socket /var/run/docker.sock http://localhost/info"), ctx);
         assertEquals(ApprovalDecision.DENY, dockerSock.decision());
 
         ApprovalResult forkBomb = approval.check("Bash", Map.of("command", ":(){ :|:& };:"), ctx);
         assertEquals(ApprovalDecision.DENY, forkBomb.decision());
 
-        ApprovalResult nonBash = approval.check("Read", Map.of("path", "notes.md"), ctx);
+        ApprovalResult nonBash = approval.check("fileops:Read", Map.of("path", "notes.md"), ctx);
         assertEquals(ApprovalDecision.APPROVE, nonBash.decision());
     }
 }

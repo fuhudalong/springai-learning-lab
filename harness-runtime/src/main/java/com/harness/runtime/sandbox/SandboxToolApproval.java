@@ -1,7 +1,7 @@
 package com.harness.runtime.sandbox;
 
-import com.harness.core.model.ApprovalResult;
-import com.harness.core.model.ToolCallContext;
+import com.harness.core.model.tool.ApprovalResult;
+import com.harness.core.model.tool.ToolCallContext;
 import com.harness.core.spi.ToolApproval;
 import org.springframework.stereotype.Component;
 
@@ -31,7 +31,7 @@ public class SandboxToolApproval implements ToolApproval {
 
     @Override
     public ApprovalResult check(String runtimeName, Map<String, Object> arguments, ToolCallContext context) {
-        if (!"Bash".equals(runtimeName) && !"bash__Bash".equals(runtimeName)) {
+        if (!isBashTool(runtimeName)) {
             return ApprovalResult.approve();
         }
         String command = arguments != null && arguments.get("command") != null
@@ -47,5 +47,19 @@ public class SandboxToolApproval implements ToolApproval {
             }
         }
         return ApprovalResult.approve();
+    }
+
+    /**
+     * 兼容 ToolRegistry 内部标准运行时名（{@code bash:Bash}）、MCP 风格名（{@code bash__Bash}）及短名（{@code Bash}）。
+     */
+    private static boolean isBashTool(String runtimeName) {
+        if (runtimeName == null || runtimeName.isBlank()) {
+            return false;
+        }
+        String name = runtimeName.trim();
+        return "Bash".equals(name)
+                || "bash:Bash".equals(name)
+                || "bash__Bash".equals(name)
+                || name.endsWith(":Bash");
     }
 }

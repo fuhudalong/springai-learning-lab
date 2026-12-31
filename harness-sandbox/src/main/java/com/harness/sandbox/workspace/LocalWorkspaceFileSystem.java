@@ -1,10 +1,10 @@
 package com.harness.sandbox.workspace;
 
-import com.harness.core.model.EditResult;
-import com.harness.core.model.GrepMatch;
-import com.harness.core.model.LsEntry;
-import com.harness.core.model.ReadResult;
-import com.harness.core.model.WriteResult;
+import com.harness.core.model.sandbox.EditResult;
+import com.harness.core.model.sandbox.GrepMatch;
+import com.harness.core.model.sandbox.LsEntry;
+import com.harness.core.model.sandbox.ReadResult;
+import com.harness.core.model.sandbox.WriteResult;
 import com.harness.core.spi.FileSystem;
 import org.springframework.stereotype.Component;
 

@@ -1,6 +1,7 @@
 package com.harness.sandbox.workspace;
 
 import com.harness.sandbox.config.SandboxProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -32,6 +33,7 @@ public class WorkspacePathGuard {
 
     private final Path baseRoot;
 
+    @Autowired
     public WorkspacePathGuard(SandboxProperties properties) {
         this(Path.of(properties.getWorkspaceRoot()));
     }

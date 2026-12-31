@@ -1,7 +1,7 @@
 package com.harness.core.spi;
 
-import com.harness.core.model.ApprovalResult;
-import com.harness.core.model.ToolCallContext;
+import com.harness.core.model.tool.ApprovalResult;
+import com.harness.core.model.tool.ToolCallContext;
 
 import java.util.Map;
 

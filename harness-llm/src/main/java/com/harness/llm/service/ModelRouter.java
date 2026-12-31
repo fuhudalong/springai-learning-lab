@@ -8,8 +8,8 @@ import com.harness.llm.persistence.ModelEndpointRepository;
 import com.harness.llm.security.ApiKeyCrypto;
 
 import com.harness.core.spi.ModelProvider;
-import com.harness.core.model.ModelRole;
-import com.harness.core.model.ResolvedModel;
+import com.harness.core.model.llm.ModelRole;
+import com.harness.core.model.llm.ResolvedModel;
 import com.harness.rag.spi.EmbeddingProvider;
 
 import org.slf4j.Logger;
@@ -256,7 +256,7 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
             if (ep.isSupportsVision() && isKeyReady(ep)) {
                 ChatModel model = modelCache.computeIfAbsent(ep.getId(), k -> buildChatModel(ep));
                 log.info("[LLM] VISION -> endpoint={} ({})", ep.getId(), ep.getModelName());
-                return Optional.of(new ResolvedModel(ep.getId(), ep.getModelName(), model));
+                return Optional.of(new ResolvedModel(ep.getId(), ep.getModelName(), model, true));
             }
         }
         // 2. 兜底：若用户把多模态模型配在了其他角色（如 SMART/LOCAL）且勾选了 supportsVision，也直接复用
@@ -264,7 +264,7 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
             if (ep.isEnabled() && ep.isSupportsVision() && isKeyReady(ep)) {
                 ChatModel model = modelCache.computeIfAbsent(ep.getId(), k -> buildChatModel(ep));
                 log.info("[LLM] VISION (fallback supportsVision=true) -> endpoint={} ({})", ep.getId(), ep.getModelName());
-                return Optional.of(new ResolvedModel(ep.getId(), ep.getModelName(), model));
+                return Optional.of(new ResolvedModel(ep.getId(), ep.getModelName(), model, true));
             }
         }
         log.warn("[LLM] 未找到任何已启用、已配置 Key 且 supportsVision=true 的视觉模型端点");
@@ -288,7 +288,7 @@ public class ModelRouter implements ModelProvider, EmbeddingProvider {
         String cacheKey = ep.getId() + ":" + (effectiveEffort != null ? effectiveEffort : "default");
         ChatModel model = modelCache.computeIfAbsent(cacheKey, k -> buildChatModel(ep, effectiveEffort));
         log.debug("[LLM] endpoint={} ({}) reasoningEffort={}", ep.getId(), ep.getModelName(), effectiveEffort);
-        return new ResolvedModel(ep.getId(), ep.getModelName(), model);
+        return new ResolvedModel(ep.getId(), ep.getModelName(), model, ep.isSupportsVision());
     }
 
     private void evictModelCache(String endpointId) {

@@ -22,7 +22,7 @@ import java.util.function.Consumer;
  *   <li>如果缓冲区末尾出现了疑似“半截标签”（比如末尾是 {@code "<"} 或 {@code "<thi"}），暂时扣在 {@code pending} 里不发，等下一个分片来了拼齐再判断。</li>
  * </ol>
  */
-final class ThinkTagSplitter {
+public final class ThinkTagSplitter {
 
     private static final String OPEN_TAG = "<think>";
     private static final String CLOSE_TAG = "</think>";
@@ -51,6 +51,24 @@ final class ThinkTagSplitter {
     /** 流彻底结束时调用一次：把末尾暂存区里剩下的最后一点字符全部冲刷出去 */
     void flush() {
         drain(true);
+    }
+
+    /**
+     * 同步场景工具方法：剥离文本中的 {@code <think>...</think>}（含未闭合截断标签），只返回干净正文。
+     * 适用于上下文压缩摘要（ContextCompactor）与视觉模型识图分析（ToolMediaBridge）。
+     */
+    public static String stripThinkTags(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        if (!raw.contains(OPEN_TAG) && !raw.contains(CLOSE_TAG)) {
+            return raw.trim();
+        }
+        StringBuilder clean = new StringBuilder(raw.length());
+        ThinkTagSplitter splitter = new ThinkTagSplitter(ignored -> {}, clean::append);
+        splitter.accept(raw);
+        splitter.flush();
+        return clean.toString().trim();
     }
 
     private void drain(boolean forceFlush) {

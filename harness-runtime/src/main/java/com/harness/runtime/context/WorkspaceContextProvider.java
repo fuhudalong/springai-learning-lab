@@ -2,7 +2,7 @@ package com.harness.runtime.context;
 
 import com.harness.core.model.ContextBlock;
 import com.harness.core.model.ContextRef;
-import com.harness.core.model.LsEntry;
+import com.harness.core.model.sandbox.LsEntry;
 import com.harness.core.spi.ContextProvider;
 import com.harness.core.spi.ExecutionRuntime;
 import org.springframework.stereotype.Component;

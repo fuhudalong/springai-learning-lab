@@ -1,7 +1,7 @@
 package com.harness.core.spi;
 
-import com.harness.core.model.ModelRole;
-import com.harness.core.model.ResolvedModel;
+import com.harness.core.model.llm.ModelRole;
+import com.harness.core.model.llm.ResolvedModel;
 
 import java.util.Optional;
 

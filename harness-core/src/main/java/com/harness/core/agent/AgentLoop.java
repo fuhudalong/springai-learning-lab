@@ -3,8 +3,8 @@ package com.harness.core.agent;
 import com.harness.core.context.ContextProjector;
 import com.harness.core.model.AgentEvent;
 import com.harness.core.model.AgentRunResult;
-import com.harness.core.model.RegisteredToolView;
-import com.harness.core.model.ResolvedModel;
+import com.harness.core.model.tool.RegisteredToolView;
+import com.harness.core.model.llm.ResolvedModel;
 import com.harness.core.spi.HistoryStore;
 import com.harness.core.spi.ModelProvider;
 import com.harness.core.spi.ToolApproval;
@@ -144,9 +144,11 @@ public class AgentLoop {
                     return journal.cancel(step, "during_llm_stream", resolvedModelName);
                 }
 
-                log.info("[Loop:{}] session={} runId={} step={}/{} model={} firstTokenMs={} llmLatencyMs={} tokens(in={}, out={}, total={})",
+                log.info("[Loop:{}] session={} runId={} step={}/{} model={} firstTokenMs={} llmLatencyMs={} tokens(in={}, out={}, total={}, cached={})",
                         profile.name(), sessionId, runId, step, safeMaxSteps, resolved.modelName(),
-                        out.firstTokenMs(), out.llmLatencyMs(), out.promptTokens(), out.completionTokens(), out.totalTokens());
+                        out.firstTokenMs(), out.llmLatencyMs(), out.promptTokens(), out.completionTokens(), out.totalTokens(), out.cachedTokens());
+
+                journal.recordStepMetrics(step, resolved, out);
 
                 if (isFinalStep || !out.hasToolCalls()) {
                     journal.recordThinking(step, out.reasoningText(), out.llmLatencyMs(), false);
@@ -159,7 +161,7 @@ public class AgentLoop {
                 }
 
                 List<Message> nextHistory = toolExecutor.executeTools(
-                        step, prompt, out.response(), toolRegistry, toolApproval, ctx, journal
+                        step, prompt, out.response(), resolved, toolRegistry, toolApproval, ctx, journal
                 );
                 if (ctx.isCancelled()) {
                     return journal.cancel(step, "during_tools", resolvedModelName);

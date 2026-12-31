@@ -1,8 +1,8 @@
 package com.harness.core.spi;
 
-import com.harness.core.model.RegisteredToolView;
-import com.harness.core.model.ToolCallContext;
-import com.harness.core.model.ToolResult;
+import com.harness.core.model.tool.RegisteredToolView;
+import com.harness.core.model.tool.ToolCallContext;
+import com.harness.core.model.tool.ToolResult;
 
 import java.util.List;
 import java.util.Map;
@@ -23,6 +23,15 @@ public interface ToolRegistry {
 
     /** 注册一个工具提供方（若提供方名或工具名冲突立刻 Fail-Fast 抛异常） */
     void register(ToolProvider provider);
+
+    /** 原子热替换指定提供方（默认实现兼容旧实现，DefaultToolRegistry 在单把写锁内无空窗完成替换） */
+    default void replace(ToolProvider provider) {
+        if (provider == null || provider.name() == null || provider.name().isBlank()) {
+            throw new IllegalArgumentException("ToolProvider 及 provider.name() 不能为空");
+        }
+        unregister(provider.name());
+        register(provider);
+    }
 
     /** 热卸载指定名称的工具提供方（例如断开某台外部 MCP Server） */
     void unregister(String providerName);

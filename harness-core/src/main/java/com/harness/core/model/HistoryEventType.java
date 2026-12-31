@@ -8,7 +8,11 @@ public enum HistoryEventType {
     THINKING,
     TOOL_CALL,
     TOOL_RESULT,
-    FINAL;
+    FINAL,
+    /** 单步 LLM 推理用量与耗时快照（payload 存 step / firstTokenMs / llmLatencyMs / promptTokens / completionTokens / cachedTokens） */
+    STEP_METRICS,
+    /** 上下文自动/手动压缩检查点（content 存结构化摘要，payload 存 compactedUpToSeq 与 Token 节省统计） */
+    COMPACTION;
 
     public static HistoryEventType fromDbValue(String raw) {
         if (raw == null || raw.isBlank()) {

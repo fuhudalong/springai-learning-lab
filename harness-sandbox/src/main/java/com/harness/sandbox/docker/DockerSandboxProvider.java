@@ -15,7 +15,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.PullResponseItem;
 import com.github.dockerjava.api.model.Volume;
-import com.harness.core.model.ExecuteResult;
+import com.harness.core.model.sandbox.ExecuteResult;
 import com.harness.sandbox.config.SandboxProperties;
 import com.harness.sandbox.provider.SandboxProvider;
 import com.harness.sandbox.workspace.WorkspacePathGuard;

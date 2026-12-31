@@ -1,6 +1,6 @@
 package com.harness.core.spi;
 
-import com.harness.core.model.SandboxStatus;
+import com.harness.core.model.sandbox.SandboxStatus;
 
 /**
  * 统一执行运行时 SPI（组合命令执行、工作区文件系统与会话容器生命周期管理，

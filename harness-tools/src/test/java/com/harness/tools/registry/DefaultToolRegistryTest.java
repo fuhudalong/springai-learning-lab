@@ -1,9 +1,9 @@
 package com.harness.tools.registry;
 
 import com.harness.core.model.AgentEvent;
-import com.harness.core.model.ToolCallContext;
-import com.harness.core.model.ToolResult;
-import com.harness.core.model.ToolSpec;
+import com.harness.core.model.tool.ToolCallContext;
+import com.harness.core.model.tool.ToolResult;
+import com.harness.core.model.tool.ToolSpec;
 import com.harness.core.spi.ToolProvider;
 import com.harness.core.spi.ToolRegistry;
 import com.harness.tools.builtin.PlanToolProvider;

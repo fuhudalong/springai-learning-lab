@@ -1,6 +1,6 @@
 package com.harness.sandbox.local;
 
-import com.harness.core.model.ExecuteResult;
+import com.harness.core.model.sandbox.ExecuteResult;
 import com.harness.sandbox.config.SandboxProperties;
 import com.harness.sandbox.provider.SandboxProvider;
 import com.harness.sandbox.workspace.WorkspacePathGuard;

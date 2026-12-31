@@ -1,13 +1,14 @@
 package com.harness.tools.registry;
 
-import com.harness.core.model.RegisteredToolView;
-import com.harness.core.model.ToolCallContext;
-import com.harness.core.model.ToolResult;
-import com.harness.core.model.ToolSpec;
+import com.harness.core.model.tool.RegisteredToolView;
+import com.harness.core.model.tool.ToolCallContext;
+import com.harness.core.model.tool.ToolResult;
+import com.harness.core.model.tool.ToolSpec;
 import com.harness.core.spi.ToolProvider;
 import com.harness.core.spi.ToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ public class DefaultToolRegistry implements ToolRegistry {
         this(List.of());
     }
 
+    @Autowired
     public DefaultToolRegistry(List<ToolProvider> initialProviders) {
         if (initialProviders != null) {
             for (ToolProvider provider : initialProviders) {

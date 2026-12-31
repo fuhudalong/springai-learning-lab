@@ -11,14 +11,15 @@ import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
 
 /**
- * 全仓架构守门测试（7 模块严格物理分层：server / runtime / core + 四大独立能力域 llm / rag / tools / sandbox）。
+ * 全仓架构守门测试（8 模块严格物理分层：server / runtime / core + 五大独立能力域 llm / rag / tools / sandbox / mcp）。
  *
  * 依赖方向总览：
  *   server ──▶ runtime (orchestrator / session / context / config) ──▶ core (纯内核，零外部框架依赖)
  *     │          ├──▶ tools   (内置 / 知识库 / 沙盒工具集，只依赖 core SPI) ──▶ rag
  *     │          ├──▶ sandbox (独立 docker-java 沙盒引擎，只实现 core.spi.ExecutionRuntime)
+ *     │          ├──▶ mcp     (独立 MCPHub 客户端引擎，只实现 core.spi.McpCatalog 与注册 ToolProvider)
  *     │          └──▶ llm     (独立模型网关，实现 core.spi.ModelProvider & rag.spi.EmbeddingProvider)
- *     └──────────────────────────▶ llm / rag / tools / sandbox
+ *     └──────────────────────────▶ llm / rag / tools / sandbox / mcp
  *
  * 运行方式：IDEA 右键本类 → Run；或命令行 mvn test -Dtest=ArchitectureTest
  */
@@ -29,7 +30,7 @@ import static com.tngtech.archunit.library.Architectures.layeredArchitecture;
 class ArchitectureTest {
 
     /**
-     * 规则 1：7 模块单向分层边界（总守门规则）。
+     * 规则 1：8 模块单向分层边界（总守门规则）。
      */
     @ArchTest
     static final ArchRule layers_are_one_way = layeredArchitecture()
@@ -41,13 +42,15 @@ class ArchitectureTest {
             .layer("rag").definedBy("com.harness.rag..")
             .layer("tools").definedBy("com.harness.tools..")
             .layer("sandbox").definedBy("com.harness.sandbox..")
+            .layer("mcp").definedBy("com.harness.mcp..")
             .whereLayer("server").mayNotBeAccessedByAnyLayer()
             .whereLayer("runtime").mayOnlyBeAccessedByLayers("server")
             .whereLayer("tools").mayOnlyBeAccessedByLayers("runtime", "server")
             .whereLayer("llm").mayOnlyBeAccessedByLayers("runtime", "server")
             .whereLayer("sandbox").mayOnlyBeAccessedByLayers("runtime", "server")
+            .whereLayer("mcp").mayOnlyBeAccessedByLayers("runtime", "server")
             .whereLayer("rag").mayOnlyBeAccessedByLayers("runtime", "tools", "llm", "server")
-            .whereLayer("core").mayOnlyBeAccessedByLayers("runtime", "llm", "tools", "sandbox", "server");
+            .whereLayer("core").mayOnlyBeAccessedByLayers("runtime", "llm", "tools", "sandbox", "mcp", "server");
 
     /**
      * 规则 2：core 不碰基础设施技术（数据库、事务、HTTP）。
@@ -152,7 +155,24 @@ class ArchitectureTest {
                     "com.harness.tools..",
                     "com.harness.llm..",
                     "com.harness.rag..",
+                    "com.harness.mcp..",
                     "com.harness.server.."
             )
             .because("sandbox 是独立沙盒执行引擎，只实现 core.spi.ExecutionRuntime，严禁反向耦合其他能力域或宿主层");
+
+    /**
+     * 规则 11：独立 MCPHub 客户端域不反向依赖其他能力域或宿主/协议层（仅实现 core.spi.McpCatalog 并向 core.spi.ToolRegistry 热注册工具）。
+     */
+    @ArchTest
+    static final ArchRule mcp_module_is_isolated = noClasses()
+            .that().resideInAPackage("com.harness.mcp..")
+            .should().dependOnClassesThat().resideInAnyPackage(
+                    "com.harness.runtime..",
+                    "com.harness.tools..",
+                    "com.harness.llm..",
+                    "com.harness.rag..",
+                    "com.harness.sandbox..",
+                    "com.harness.server.."
+            )
+            .because("mcp 是独立 MCPHub 客户端域，只依赖 harness-core SPI，严禁反向耦合其他能力域或宿主层");
 }

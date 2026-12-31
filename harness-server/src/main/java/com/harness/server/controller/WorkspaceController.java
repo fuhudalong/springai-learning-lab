@@ -1,9 +1,9 @@
 package com.harness.server.controller;
 
-import com.harness.core.model.LsEntry;
-import com.harness.core.model.ReadResult;
-import com.harness.core.model.SandboxStatus;
-import com.harness.core.model.WriteResult;
+import com.harness.core.model.sandbox.LsEntry;
+import com.harness.core.model.sandbox.ReadResult;
+import com.harness.core.model.sandbox.SandboxStatus;
+import com.harness.core.model.sandbox.WriteResult;
 import com.harness.core.spi.ExecutionRuntime;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;

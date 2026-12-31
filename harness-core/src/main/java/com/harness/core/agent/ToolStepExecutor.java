@@ -3,10 +3,11 @@ package com.harness.core.agent;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.harness.core.context.ContextProjector;
-import com.harness.core.model.ApprovalDecision;
-import com.harness.core.model.ApprovalResult;
-import com.harness.core.model.ToolCallContext;
-import com.harness.core.model.ToolResult;
+import com.harness.core.model.tool.ApprovalDecision;
+import com.harness.core.model.tool.ApprovalResult;
+import com.harness.core.model.llm.ResolvedModel;
+import com.harness.core.model.tool.ToolCallContext;
+import com.harness.core.model.tool.ToolResult;
 import com.harness.core.spi.ToolApproval;
 import com.harness.core.spi.ToolRegistry;
 import org.slf4j.Logger;
@@ -16,6 +17,7 @@ import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.content.Media;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +33,7 @@ import java.util.Optional;
  *   <li>通过 {@link ToolRegistry#resolveFromLlm} 反查全局唯一的 {@code runtimeName (provider:local)}；</li>
  *   <li>经过 {@link ToolApproval} 审批切口（支持放行、改写参数或拦截拒绝）；</li>
  *   <li>调用 {@link ToolRegistry#callByRuntimeName} 获取强类型 {@link ToolResult}（无多余双引号转义）；</li>
+ *   <li>若工具返回多模态图片（{@link ToolResult#hasMedia()}），经由 {@link ToolMediaBridge} 实现“原生视觉直通 / VISION 桥接 + 前端实拍推送”；</li>
  *   <li>执行超长输出截断并落库/推送 SSE 事件。</li>
  * </ol>
  */
@@ -41,15 +44,18 @@ final class ToolStepExecutor {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final ContextProjector contextProjector;
+    private final ToolMediaBridge mediaBridge;
 
     ToolStepExecutor(ContextProjector contextProjector) {
         this.contextProjector = contextProjector;
+        this.mediaBridge = new ToolMediaBridge();
     }
 
     List<Message> executeTools(
             int step,
             Prompt currentPrompt,
             ChatResponse chatResponse,
+            ResolvedModel activeModel,
             ToolRegistry toolRegistry,
             ToolApproval toolApproval,
             RunContext ctx,
@@ -58,6 +64,8 @@ final class ToolStepExecutor {
         AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
         List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
         List<ToolResponseMessage.ToolResponse> responses = new ArrayList<>(toolCalls.size());
+        List<Media> pendingNativeMedia = new ArrayList<>();
+        List<String> mediaSourceTools = new ArrayList<>();
         ToolApproval safeApproval = toolApproval != null ? toolApproval : ToolApproval.allowAll();
 
         for (AssistantMessage.ToolCall tc : toolCalls) {
@@ -138,7 +146,22 @@ final class ToolStepExecutor {
                 }
             }
 
-            String truncated = contextProjector.truncateToolOutput(result.output());
+            // 消费工具返回的多模态媒体附件（如 MCP ImageContent 截屏）
+            String effectiveOutput = result.output();
+            if (result.hasMedia()) {
+                ToolMediaBridge.ProcessedMedia mediaOut = mediaBridge.process(
+                        step, llmToolName, result.extraContent(), activeModel, ctx
+                );
+                if (!mediaOut.appendedToolText().isEmpty()) {
+                    effectiveOutput = effectiveOutput + mediaOut.appendedToolText();
+                }
+                if (!mediaOut.nativeMediaForNextTurn().isEmpty()) {
+                    pendingNativeMedia.addAll(mediaOut.nativeMediaForNextTurn());
+                    mediaSourceTools.add(llmToolName);
+                }
+            }
+
+            String truncated = contextProjector.truncateToolOutput(effectiveOutput);
             long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
             journal.recordToolResult(step, llmToolName, summaryPrefix + truncated, durationMs);
             responses.add(new ToolResponseMessage.ToolResponse(tc.id(), llmToolName, truncated));
@@ -154,6 +177,11 @@ final class ToolStepExecutor {
         List<Message> nextHistory = new ArrayList<>(currentPrompt.getInstructions());
         nextHistory.add(cleanToolCallTurn);
         nextHistory.add(ToolResponseMessage.builder().responses(responses).build());
+
+        // 若主模型原生支持视觉且本步工具返回了图像，紧跟在 ToolResponseMessage 之后追加一条多模态 UserMessage
+        if (!pendingNativeMedia.isEmpty()) {
+            nextHistory.add(mediaBridge.buildNativeFollowUpMessage(mediaSourceTools, pendingNativeMedia));
+        }
         return nextHistory;
     }
 }

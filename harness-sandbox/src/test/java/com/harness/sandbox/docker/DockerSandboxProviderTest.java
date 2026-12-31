@@ -16,7 +16,7 @@ import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
-import com.harness.core.model.ExecuteResult;
+import com.harness.core.model.sandbox.ExecuteResult;
 import com.harness.sandbox.config.SandboxProperties;
 import com.harness.sandbox.workspace.WorkspacePathGuard;
 import org.junit.jupiter.api.Test;

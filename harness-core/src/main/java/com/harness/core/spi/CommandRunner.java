@@ -1,6 +1,6 @@
 package com.harness.core.spi;
 
-import com.harness.core.model.ExecuteResult;
+import com.harness.core.model.sandbox.ExecuteResult;
 
 import java.time.Duration;
 import java.util.Map;

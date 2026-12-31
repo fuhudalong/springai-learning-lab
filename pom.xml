@@ -16,7 +16,7 @@
     <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>agent-harness</name>
-    <description>通用 Agent Harness 后端（7 模块严格物理分层：core / rag / llm / tools / sandbox / runtime / server）</description>
+    <description>通用 Agent Harness 后端（8 模块严格物理分层：core / rag / llm / tools / sandbox / mcp / runtime / server）</description>
 
     <modules>
         <module>harness-core</module>
@@ -24,6 +24,7 @@
         <module>harness-llm</module>
         <module>harness-tools</module>
         <module>harness-sandbox</module>
+        <module>harness-mcp</module>
         <module>harness-runtime</module>
         <module>harness-server</module>
     </modules>
@@ -34,6 +35,7 @@
         <spring-ai.version>1.1.2</spring-ai.version>
         <archunit.version>1.4.1</archunit.version>
         <docker-java.version>3.7.1</docker-java.version>
+        <mcp-sdk.version>0.17.0</mcp-sdk.version>
     </properties>
 
     <dependencyManagement>
@@ -46,7 +48,7 @@
                 <scope>import</scope>
             </dependency>
 
-            <!-- 6 个内部物理子模块统一版本管理 -->
+            <!-- 8 个内部物理子模块统一版本管理 -->
             <dependency>
                 <groupId>com.harness</groupId>
                 <artifactId>harness-core</artifactId>
@@ -74,6 +76,11 @@
             </dependency>
             <dependency>
                 <groupId>com.harness</groupId>
+                <artifactId>harness-mcp</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.harness</groupId>
                 <artifactId>harness-runtime</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -81,6 +88,18 @@
                 <groupId>com.harness</groupId>
                 <artifactId>harness-server</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+
+            <!-- 官方 Java MCP SDK（原生支持 Streamable HTTP 与 SSE 传输，零 Spring WebFlux 冲突） -->
+            <dependency>
+                <groupId>io.modelcontextprotocol.sdk</groupId>
+                <artifactId>mcp-core</artifactId>
+                <version>${mcp-sdk.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.modelcontextprotocol.sdk</groupId>
+                <artifactId>mcp-json-jackson2</artifactId>
+                <version>${mcp-sdk.version}</version>
             </dependency>
 
             <!-- Docker 沙盒引擎官方 Java SDK（HttpClient 5 传输层，原生支持 Windows Named Pipe 与 Linux Unix Socket） -->

@@ -66,6 +66,31 @@ public record AgentEvent(
         return new AgentEvent("tool_result", null, step, maxSteps, tool, null, result, durationMs, null, null);
     }
 
+    /**
+     * 推送工具返回的多模态媒体附件（例如 MCP ImageContent 截屏），供前端在执行轨迹中实时渲染图像缩略图。
+     *
+     * @param mediaJson JSON 字符串：{"mimeType":"image/jpeg","base64Data":"...","label":"..."}
+     */
+    public static AgentEvent toolMedia(int step, int maxSteps, String tool, String mediaJson) {
+        return new AgentEvent("tool_media", null, step, maxSteps, tool, null, mediaJson, null, null, null);
+    }
+
+    /**
+     * 通知前端上下文自动/手动压缩已完成（args 携带 JSON 统计，result 携带压缩后的摘要文本）。
+     */
+    public static AgentEvent compaction(Long seq, String statsJson, String summary) {
+        return new AgentEvent("compaction", seq, null, null, "compactor", statsJson, summary, null, null, null);
+    }
+
+    /**
+     * 推送单步 LLM 推理的精确指标（TTFT、模型耗时、Prompt/Completion/Cached Tokens），供前端实时渲染瀑布流与累计用量。
+     *
+     * @param metricsJson JSON 字符串：{"firstTokenMs":...,"llmLatencyMs":...,"promptTokens":...,"completionTokens":...,"totalTokens":...,"cachedTokens":...,"hasToolCalls":...,"modelName":...}
+     */
+    public static AgentEvent stepMetrics(int step, int maxSteps, long llmLatencyMs, String metricsJson) {
+        return new AgentEvent("step_metrics", null, step, maxSteps, null, metricsJson, null, llmLatencyMs, null, null);
+    }
+
     public static AgentEvent finalReply(Long seq, int stepsUsed, int maxSteps, String reply) {
         return new AgentEvent("final", seq, stepsUsed, maxSteps, null, null, null, null, reply, null);
     }

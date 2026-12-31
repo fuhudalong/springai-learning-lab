@@ -1,6 +1,6 @@
 package com.harness.core.agent;
 
-import com.harness.core.model.RegisteredToolView;
+import com.harness.core.model.tool.RegisteredToolView;
 import com.harness.core.spi.ToolRegistry;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.DefaultToolDefinition;

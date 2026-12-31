@@ -30,6 +30,7 @@ docs/LINGSHUO_STUDY_MAP.md
 docs/BLADE_HQ_88_REPOS_CATALOG.md
 
 # 日志与系统临时文件
+.harness/
 *.log
 logs/
 .DS_Store

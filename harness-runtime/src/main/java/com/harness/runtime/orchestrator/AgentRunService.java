@@ -53,6 +53,13 @@ public class AgentRunService {
         }
     }
 
+    /** 释放同会话互斥锁（供撤回 / 手动压缩等短事务互斥保护使用） */
+    public void release(RunHandle handle) {
+        if (handle != null) {
+            activeRuns.remove(handle.sessionId(), handle);
+        }
+    }
+
     public AgentRunResult execute(
             RunHandle handle,
             String message,

@@ -1,15 +1,22 @@
 package com.harness.runtime.session;
 
+import com.harness.core.context.CompactionModels.CompactionOutcome;
+import com.harness.core.context.CompactionModels.ContextUsageSnapshot;
+import com.harness.core.context.CompactionPlanner;
+import com.harness.runtime.context.ContextCompactor;
+import com.harness.core.model.HistoryEntry;
+import com.harness.core.model.HistoryEventType;
+import com.harness.core.model.RunStatus;
+import com.harness.core.spi.ExecutionRuntime;
+import com.harness.core.spi.HistoryStore;
+import com.harness.runtime.config.CompactionProperties;
+import com.harness.runtime.diagnostics.TraceDiagnosticsAnalyzer;
+import com.harness.runtime.diagnostics.TraceDiagnosticsModels.TraceDiagnosticsReport;
+import com.harness.runtime.diagnostics.TraceReportExporter;
 import com.harness.runtime.session.persistence.AgentHistoryEntity;
 import com.harness.runtime.session.persistence.AgentHistoryRepository;
 import com.harness.runtime.session.persistence.ChatSessionEntity;
 import com.harness.runtime.session.persistence.ChatSessionRepository;
-
-import com.harness.core.model.HistoryEntry;
-import com.harness.core.model.HistoryEventType;
-import com.harness.core.spi.ExecutionRuntime;
-import com.harness.core.spi.HistoryStore;
-import com.harness.core.model.RunStatus;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,7 +27,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * 纯通用会话与线性事件日志服务（基于 Spring Data JPA，零领域状态耦合）。
+ * 纯通用会话与线性事件日志服务（基于 Spring Data JPA，零领域状态耦合，支持事件溯源压缩与无损撤回）。
  */
 @Service
 public class SessionHistoryService implements HistoryStore {
@@ -46,22 +53,39 @@ public class SessionHistoryService implements HistoryStore {
 
     public record SessionDetailView(
             SessionView session,
-            List<HistoryEventView> events
+            List<HistoryEventView> events,
+            ContextUsageSnapshot contextUsage,
+            TraceDiagnosticsReport traceDiagnostics
+    ) {
+    }
+
+    public record CompactSessionResponse(
+            CompactionOutcome outcome,
+            SessionDetailView detail
     ) {
     }
 
     private final ChatSessionRepository sessionRepository;
     private final AgentHistoryRepository historyRepository;
     private final ObjectProvider<ExecutionRuntime> executionRuntimeProvider;
+    private final ObjectProvider<CompactionPlanner> compactionPlannerProvider;
+    private final ObjectProvider<ContextCompactor> contextCompactorProvider;
+    private final ObjectProvider<CompactionProperties> compactionPropertiesProvider;
 
     public SessionHistoryService(
             ChatSessionRepository sessionRepository,
             AgentHistoryRepository historyRepository,
-            ObjectProvider<ExecutionRuntime> executionRuntimeProvider
+            ObjectProvider<ExecutionRuntime> executionRuntimeProvider,
+            ObjectProvider<CompactionPlanner> compactionPlannerProvider,
+            ObjectProvider<ContextCompactor> contextCompactorProvider,
+            ObjectProvider<CompactionProperties> compactionPropertiesProvider
     ) {
         this.sessionRepository = sessionRepository;
         this.historyRepository = historyRepository;
         this.executionRuntimeProvider = executionRuntimeProvider;
+        this.compactionPlannerProvider = compactionPlannerProvider;
+        this.contextCompactorProvider = contextCompactorProvider;
+        this.compactionPropertiesProvider = compactionPropertiesProvider;
     }
 
     public List<SessionView> listSessions() {
@@ -124,6 +148,16 @@ public class SessionHistoryService implements HistoryStore {
         return nextSeq;
     }
 
+    @Override
+    @Transactional
+    public void updateSummary(String sessionId, String summary) {
+        sessionRepository.findById(sessionId).ifPresent(s -> {
+            s.setSummary(summary);
+            s.setUpdatedAt(OffsetDateTime.now());
+            sessionRepository.save(s);
+        });
+    }
+
     /**
      * 按 seq 升序加载指定会话的历史事件，供 ContextProjector 投影上下文（单一真相源）。
      */
@@ -143,14 +177,15 @@ public class SessionHistoryService implements HistoryStore {
     }
 
     /**
-     * 加载会话完整详情：会话元信息 + 通用运行事件轨迹（自动忽略老库中残留的非通用事件类型）。
+     * 加载会话完整详情：会话元信息 + 通用运行事件轨迹 + 实时上下文 Token 水位快照。
      */
     public SessionDetailView loadSessionDetail(String sessionId) {
         ChatSessionEntity session = sessionRepository.findById(sessionId).orElse(null);
         if (session == null) {
             return null;
         }
-        List<HistoryEventView> views = historyRepository.findBySessionIdOrderBySeqAsc(sessionId).stream()
+        List<AgentHistoryEntity> rawEntities = historyRepository.findBySessionIdOrderBySeqAsc(sessionId);
+        List<HistoryEventView> views = rawEntities.stream()
                 .filter(e -> HistoryEventType.fromDbValue(e.getEventType()) != null)
                 .map(e -> new HistoryEventView(
                         e.getEntryId(),
@@ -162,11 +197,75 @@ public class SessionHistoryService implements HistoryStore {
                         e.getCreatedAt()
                 ))
                 .toList();
-        return new SessionDetailView(toSessionView(session), views);
+        List<HistoryEntry> entries = rawEntities.stream()
+                .map(e -> new HistoryEntry(
+                        e.getSeq(),
+                        e.getRunId(),
+                        RunStatus.fromDbValue(e.getRunStatus()),
+                        HistoryEventType.fromDbValue(e.getEventType()),
+                        e.getContent(),
+                        e.getPayloadJson()
+                ))
+                .filter(e -> e.eventType() != null)
+                .toList();
+
+        CompactionPlanner planner = compactionPlannerProvider != null
+                ? compactionPlannerProvider.getIfAvailable(CompactionPlanner::new)
+                : new CompactionPlanner();
+        CompactionProperties props = compactionPropertiesProvider != null
+                ? compactionPropertiesProvider.getIfAvailable(CompactionProperties::new)
+                : new CompactionProperties();
+        ContextUsageSnapshot usage = planner.inspectUsage(entries, props.getTriggerTokens());
+        TraceDiagnosticsReport diagnostics = TraceDiagnosticsAnalyzer.analyzeLatestRun(entries);
+        return new SessionDetailView(toSessionView(session), views, usage, diagnostics);
     }
 
     /**
-     * 线性撤回：删除 targetSeq 之后的所有事件。
+     * 导出指定会话最新一轮运行的诊断单（markdown）或回归用例夹具（json）。
+     */
+    public String exportLatestTrace(String sessionId, String format) {
+        ChatSessionEntity session = sessionRepository.findById(sessionId).orElse(null);
+        if (session == null) {
+            return null;
+        }
+        List<HistoryEntry> entries = loadHistory(sessionId);
+        if ("json".equalsIgnoreCase(format)) {
+            return TraceReportExporter.exportJsonFixture(sessionId, session.getTitle(), entries);
+        }
+        return TraceReportExporter.exportMarkdown(sessionId, session.getTitle(), entries);
+    }
+
+    /**
+     * 手动触发指定会话的上下文压缩（可自定义保留最近 N 轮完整对话）。
+     */
+    public CompactSessionResponse compactSession(String sessionId, Integer keepRecentTurns) {
+        if (!sessionRepository.existsById(sessionId)) {
+            return null;
+        }
+        ContextCompactor compactor = contextCompactorProvider != null ? contextCompactorProvider.getIfAvailable() : null;
+        if (compactor == null) {
+            return new CompactSessionResponse(
+                    CompactionOutcome.skipped("manual", "上下文压缩器未装配", 0),
+                    loadSessionDetail(sessionId)
+            );
+        }
+        List<HistoryEntry> history = loadHistory(sessionId);
+        CompactionPlanner planner = compactionPlannerProvider != null
+                ? compactionPlannerProvider.getIfAvailable(CompactionPlanner::new)
+                : new CompactionPlanner();
+        CompactionProperties props = compactionPropertiesProvider != null
+                ? compactionPropertiesProvider.getIfAvailable(CompactionProperties::new)
+                : new CompactionProperties();
+        int uncompacted = planner.inspectUsage(history, props.getTriggerTokens()).uncompactedTurns();
+        int defaultKeep = Math.max(1, Math.min(2, uncompacted - 1));
+        int safeKeep = keepRecentTurns != null ? Math.max(1, Math.min(keepRecentTurns, 10)) : defaultKeep;
+        String runId = "cmp-" + UUID.randomUUID().toString().substring(0, 6);
+        CompactionOutcome outcome = compactor.compactManually(sessionId, runId, history, safeKeep, null);
+        return new CompactSessionResponse(outcome, loadSessionDetail(sessionId));
+    }
+
+    /**
+     * 线性撤回：删除 targetSeq 之后的所有事件，并自动重新同步 chat_session.summary（撤回到压缩点前自动恢复无损历史）。
      */
     @Transactional
     public SessionDetailView rollbackToSeq(String sessionId, long targetSeq) {
@@ -174,7 +273,16 @@ public class SessionHistoryService implements HistoryStore {
             return null;
         }
         historyRepository.deleteBySessionIdAndSeqGreaterThan(sessionId, targetSeq);
+        List<HistoryEntry> remaining = loadHistory(sessionId);
+        String latestSummary = null;
+        for (HistoryEntry entry : remaining) {
+            if (entry.eventType() == HistoryEventType.COMPACTION && entry.content() != null && !entry.content().isBlank()) {
+                latestSummary = entry.content().trim();
+            }
+        }
+        String finalSummary = latestSummary;
         sessionRepository.findById(sessionId).ifPresent(s -> {
+            s.setSummary(finalSummary);
             s.setUpdatedAt(OffsetDateTime.now());
             sessionRepository.save(s);
         });

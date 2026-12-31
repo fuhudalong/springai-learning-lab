@@ -11,6 +11,7 @@ import org.springframework.ai.chat.model.MessageAggregator;
 import org.springframework.ai.chat.prompt.Prompt;
 import reactor.core.Disposable;
 
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,7 +38,8 @@ final class ModelStepStreamer {
             long llmLatencyMs,
             int promptTokens,
             int completionTokens,
-            int totalTokens
+            int totalTokens,
+            int cachedTokens
     ) {
         boolean hasToolCalls() {
             return response != null && response.hasToolCalls();
@@ -185,6 +187,7 @@ final class ModelStepStreamer {
         int promptTokens = usage != null && usage.getPromptTokens() != null ? usage.getPromptTokens() : 0;
         int completionTokens = usage != null && usage.getCompletionTokens() != null ? usage.getCompletionTokens() : 0;
         int totalTokens = usage != null && usage.getTotalTokens() != null ? usage.getTotalTokens() : 0;
+        int cachedTokens = extractCachedTokens(usage);
 
         return new StepOutput(
                 response,
@@ -194,8 +197,48 @@ final class ModelStepStreamer {
                 totalMs,
                 promptTokens,
                 completionTokens,
-                totalTokens
+                totalTokens,
+                cachedTokens
         );
+    }
+
+    /**
+     * 从底层供应商原生 Usage 结构中提取 Prompt Cache 命中 Token 数（兼容 OpenAI prompt_tokens_details.cached_tokens 与 Anthropic/DeepSeek 字段）。
+     */
+    private static int extractCachedTokens(Usage usage) {
+        if (usage == null) {
+            return 0;
+        }
+        Object nativeUsage = usage.getNativeUsage();
+        if (nativeUsage == null) {
+            return 0;
+        }
+        if (nativeUsage instanceof Map<?, ?> map) {
+            Object details = map.get("prompt_tokens_details");
+            if (details instanceof Map<?, ?> dMap && dMap.get("cached_tokens") instanceof Number n) {
+                return n.intValue();
+            }
+            if (map.get("prompt_cache_hit_tokens") instanceof Number n) {
+                return n.intValue();
+            }
+            if (map.get("cache_read_input_tokens") instanceof Number n) {
+                return n.intValue();
+            }
+            return 0;
+        }
+        // Spring AI OpenAiApi.Usage 为强类型 record，使用轻量反射提取 promptTokensDetails().cachedTokens()
+        try {
+            Object details = nativeUsage.getClass().getMethod("promptTokensDetails").invoke(nativeUsage);
+            if (details != null) {
+                Object cached = details.getClass().getMethod("cachedTokens").invoke(details);
+                if (cached instanceof Number n) {
+                    return n.intValue();
+                }
+            }
+        } catch (Exception ignored) {
+            // 供应商不支持 promptTokensDetails 时安全回退为 0
+        }
+        return 0;
     }
 
     private static boolean isMultiToolStreamLimitation(Throwable ex) {

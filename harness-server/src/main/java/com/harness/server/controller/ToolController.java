@@ -1,6 +1,6 @@
 package com.harness.server.controller;
 
-import com.harness.core.model.RegisteredToolView;
+import com.harness.core.model.tool.RegisteredToolView;
 import com.harness.core.spi.ToolRegistry;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;

@@ -1,8 +1,8 @@
 package com.harness.tools.knowledge;
 
-import com.harness.core.model.ToolCallContext;
-import com.harness.core.model.ToolResult;
-import com.harness.core.model.ToolSpec;
+import com.harness.core.model.tool.ToolCallContext;
+import com.harness.core.model.tool.ToolResult;
+import com.harness.core.model.tool.ToolSpec;
 import com.harness.core.spi.ToolProvider;
 import com.harness.rag.model.KbCollectionView;
 import com.harness.rag.model.KnowledgeHit;

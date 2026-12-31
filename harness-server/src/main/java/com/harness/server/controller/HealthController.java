@@ -1,6 +1,6 @@
 package com.harness.server.controller;
 
-import com.harness.core.model.ModelRole;
+import com.harness.core.model.llm.ModelRole;
 import com.harness.llm.model.ModelEndpointView;
 import com.harness.llm.service.ModelRouter;
 import org.springframework.beans.factory.annotation.Value;

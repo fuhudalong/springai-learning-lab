@@ -1,10 +1,11 @@
 package com.harness.core.agent;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.harness.core.model.AgentEvent;
 import com.harness.core.model.AgentRunResult;
 import com.harness.core.model.HistoryEventType;
 import com.harness.core.spi.HistoryStore;
-import com.harness.core.model.ResolvedModel;
+import com.harness.core.model.llm.ResolvedModel;
 import com.harness.core.model.RunStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,6 +20,8 @@ import java.util.Map;
  * <h3>它解决什么问题？</h3>
  * <ol>
  *   <li>把「写数据库 agent_history + 推前端 SSE 事件」收口成语义清晰的一句话调用；</li>
+ *   <li><b>全步级精确记账</b>：每一步 LLM 推理结束后立即落库 {@link HistoryEventType#STEP_METRICS} 并推送 {@code step_metrics} SSE，
+ *       并在终态汇总整轮真实累计 Token（含 Prompt Cache 命中）、模型耗时与工具耗时，彻底消灭多步任务 Token 漏记；</li>
  *   <li><b>结构性消灭终态丢失 Bug</b>：正常完成（{@link #complete}）、中途取消（{@link #cancel}）、异常崩溃（{@link #fail}）
  *       三种退出路径统一从这里走，确保数据库里不会留下永远卡在 {@code running} 的僵尸记录。</li>
  * </ol>
@@ -26,10 +29,19 @@ import java.util.Map;
 final class RunJournal {
 
     private static final Logger log = LoggerFactory.getLogger(RunJournal.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final HistoryStore historyStore;
     private final RunContext ctx;
     private final JournalMode mode;
+
+    private long firstStepTtftMs = -1L;
+    private long totalLlmLatencyMs = 0L;
+    private long totalToolLatencyMs = 0L;
+    private int totalPromptTokens = 0;
+    private int totalCompletionTokens = 0;
+    private int totalTokens = 0;
+    private int totalCachedTokens = 0;
 
     RunJournal(HistoryStore historyStore, RunContext ctx, JournalMode mode) {
         this.historyStore = historyStore;
@@ -44,6 +56,52 @@ final class RunJournal {
     /** 通知前端：第 step 步开始 */
     void emitStepStart(int step) {
         ctx.emit(AgentEvent.stepStart(step, ctx.maxSteps()));
+    }
+
+    /**
+     * 记录并推送单步 LLM 推理精确指标（无论是否调用工具均落库，补齐多步任务全链路 Token 账本与瀑布流耗时）。
+     */
+    void recordStepMetrics(int step, ResolvedModel resolved, ModelStepStreamer.StepOutput out) {
+        if (out == null) {
+            return;
+        }
+        if (firstStepTtftMs < 0 && out.firstTokenMs() >= 0) {
+            firstStepTtftMs = out.firstTokenMs();
+        }
+        totalLlmLatencyMs += Math.max(0L, out.llmLatencyMs());
+        totalPromptTokens += Math.max(0, out.promptTokens());
+        totalCompletionTokens += Math.max(0, out.completionTokens());
+        int stepTotal = out.totalTokens() > 0 ? out.totalTokens() : (out.promptTokens() + out.completionTokens());
+        totalTokens += Math.max(0, stepTotal);
+        totalCachedTokens += Math.max(0, out.cachedTokens());
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("step", step);
+        payload.put("modelName", resolved != null ? resolved.modelName() : "unknown");
+        payload.put("firstTokenMs", out.firstTokenMs());
+        payload.put("llmLatencyMs", out.llmLatencyMs());
+        payload.put("promptTokens", out.promptTokens());
+        payload.put("completionTokens", out.completionTokens());
+        payload.put("totalTokens", stepTotal);
+        payload.put("cachedTokens", out.cachedTokens());
+        payload.put("hasToolCalls", out.hasToolCalls());
+        payload.put("cumulativeTokens", totalTokens);
+
+        if (isFullMode()) {
+            historyStore.appendEvent(
+                    ctx.sessionId(),
+                    ctx.runId(),
+                    RunStatus.RUNNING,
+                    HistoryEventType.STEP_METRICS,
+                    "step-" + step,
+                    payload
+            );
+        }
+        try {
+            ctx.emit(AgentEvent.stepMetrics(step, ctx.maxSteps(), out.llmLatencyMs(), JSON.writeValueAsString(payload)));
+        } catch (Exception ignored) {
+            // 序列化指标失败不影响主循环
+        }
     }
 
     /** 记录并推送单步完整思考（isPreTool=true 表示紧接着要调工具，前端会清空正文草稿区） */
@@ -88,6 +146,7 @@ final class RunJournal {
             String summary,
             long durationMs
     ) {
+        totalToolLatencyMs += Math.max(0L, durationMs);
         if (isFullMode()) {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("step", step);
@@ -100,7 +159,7 @@ final class RunJournal {
         ctx.emit(AgentEvent.toolResult(step, ctx.maxSteps(), toolName, summary, durationMs));
     }
 
-    /** 终态 1：正常完成收尾（主智能体写 COMPLETED + 发 final；子智能体仅返回文本不覆盖主运行终态） */
+    /** 终态 1：正常完成收尾（写入整轮真实累计 Token 与耗时，避免多步任务只记最后一步造成低估） */
     AgentRunResult complete(
             int step,
             ResolvedModel resolved,
@@ -112,15 +171,24 @@ final class RunJournal {
             return new AgentRunResult(safeFinalText, step, modelName);
         }
 
+        int effectivePrompt = totalPromptTokens > 0 ? totalPromptTokens : out.promptTokens();
+        int effectiveCompletion = totalCompletionTokens > 0 ? totalCompletionTokens : out.completionTokens();
+        int effectiveTotal = totalTokens > 0 ? totalTokens : out.totalTokens();
+        int effectiveCached = totalCachedTokens > 0 ? totalCachedTokens : out.cachedTokens();
+        long effectiveLlmMs = totalLlmLatencyMs > 0 ? totalLlmLatencyMs : out.llmLatencyMs();
+        long effectiveTtft = firstStepTtftMs >= 0 ? firstStepTtftMs : out.firstTokenMs();
+
         Map<String, Object> finalPayload = new LinkedHashMap<>();
         finalPayload.put("stepsUsed", step);
         finalPayload.put("endpointId", resolved != null ? resolved.endpointId() : "");
         finalPayload.put("modelName", modelName);
-        finalPayload.put("firstTokenMs", out.firstTokenMs());
-        finalPayload.put("llmLatencyMs", out.llmLatencyMs());
-        finalPayload.put("promptTokens", out.promptTokens());
-        finalPayload.put("completionTokens", out.completionTokens());
-        finalPayload.put("totalTokens", out.totalTokens());
+        finalPayload.put("firstTokenMs", effectiveTtft);
+        finalPayload.put("llmLatencyMs", effectiveLlmMs);
+        finalPayload.put("toolLatencyMs", totalToolLatencyMs);
+        finalPayload.put("promptTokens", effectivePrompt);
+        finalPayload.put("completionTokens", effectiveCompletion);
+        finalPayload.put("totalTokens", effectiveTotal);
+        finalPayload.put("cachedTokens", effectiveCached);
 
         long finalSeq = historyStore.appendEvent(
                 ctx.sessionId(), ctx.runId(), RunStatus.COMPLETED, HistoryEventType.FINAL, safeFinalText, finalPayload
